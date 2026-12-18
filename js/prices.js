@@ -4,7 +4,7 @@ import { releaseDetails, searchByBarcode, searchByText } from "./discogs.js";
 const norm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
 
 // Retrouve le pressage Discogs d'un vinyle ajouté à la main (code-barres d'abord, sinon artiste + album).
-async function linkToDiscogs(r, token) {
+export async function linkToDiscogs(r, token) {
   let res = [];
   if (r.barcode) res = await searchByBarcode(r.barcode, token).catch(() => []);
   if (!res.length) res = await searchByText(r.artist, r.title, token).catch(() => []);

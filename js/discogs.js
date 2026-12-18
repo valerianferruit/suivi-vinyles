@@ -8,12 +8,18 @@ let minGap = 1000, nextAt = 0;
 export function setMinGap(ms) { minGap = ms; }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function dg(path, token, attempt = 0) {
+async function dg(path, token, attempt = 0, method = "GET") {
   const wait = Math.max(0, nextAt - Date.now());
   nextAt = Date.now() + wait + minGap;
   if (wait) await sleep(wait);
   const sep = path.includes("?") ? "&" : "?";
-  const res = await fetch(`${API}${path}${token ? `${sep}token=${encodeURIComponent(token)}` : ""}`);
+  const res = await fetch(`${API}${path}${token ? `${sep}token=${encodeURIComponent(token)}` : ""}`, { method });
+  if (method !== "GET") {
+    if (res.status === 401) throw new Error("Jeton Discogs invalide");
+    if (res.status === 429 && attempt < 2) { await sleep(minGap ? 15000 : 10); return dg(path, token, attempt + 1, method); }
+    if (!res.ok) throw new Error(`Discogs ${res.status}`);
+    return res.status === 204 ? {} : res.json().catch(() => ({}));
+  }
   if (res.status === 401) throw new Error("Jeton Discogs invalide");
   if (res.status === 429 && attempt < 2) { await sleep(minGap ? 15000 : 10); return dg(path, token, attempt + 1); }
   if (res.status === 429) throw new Error("Trop de requêtes Discogs, réessaie dans une minute");
@@ -192,3 +198,17 @@ export async function fetchDiscogsAccount(token, onProgress) {
     wishlist: wants.map(r => fromBasicInfo(r.basic_information, { list: "wishlist" })),
   };
 }
+
+/* ---------- Envoi vers Discogs ---------- */
+export async function discogsIdentity(token) { return (await dg("/oauth/identity", token)).username; }
+
+// Identifiants déjà présents sur le compte (collection, tous dossiers, et wantlist).
+export async function discogsAccountIds(token, username, onProgress) {
+  const u = encodeURIComponent(username);
+  const col = await allPages(`/users/${u}/collection/folders/0/releases`, token, "releases", (n, t) => onProgress?.(`Lecture de ta collection Discogs : ${n}/${t}`));
+  const wants = await allPages(`/users/${u}/wants`, token, "wants", (n, t) => onProgress?.(`Lecture de ta wantlist Discogs : ${n}/${t}`));
+  return { collection: new Set(col.map(r => r.id ?? r.basic_information?.id)), wants: new Set(wants.map(r => r.id ?? r.basic_information?.id)) };
+}
+export const addToDiscogsCollection = (token, username, id) => dg(`/users/${encodeURIComponent(username)}/collection/folders/1/releases/${id}`, token, 0, "POST");
+export const addToDiscogsWantlist = (token, username, id) => dg(`/users/${encodeURIComponent(username)}/wants/${id}`, token, 0, "PUT");
+export const removeFromDiscogsWantlist = (token, username, id) => dg(`/users/${encodeURIComponent(username)}/wants/${id}`, token, 0, "DELETE");

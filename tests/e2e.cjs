@@ -1,6 +1,6 @@
 // Tests de bout en bout (Playwright + Chrome).
 // Usage : node tests/e2e.cjs [nombre_de_passes]   (serveur local lancé automatiquement)
-// MusicBrainz est interrogé pour de vrai ; Discogs est simulé (il exige un jeton personnel).
+// MusicBrainz : réponses réelles enregistrées dans tests/fixtures/mb (LIVE_MB=1 pour le vrai service) ; Discogs est simulé (il exige un jeton personnel).
 const { chromium } = require("playwright");
 const http = require("http");
 const fs = require("fs");
@@ -40,9 +40,12 @@ async function setup(browser, { offline = false } = {}) {
   const cover = fs.readFileSync(path.join(FX, "cover.png"));
   await page.route("https://coverartarchive.org/**", r => offline ? r.abort() : r.fulfill({ body: cover, contentType: "image/png" }));
   await page.route("https://i.discogs.com/**", r => r.fulfill({ body: cover, contentType: "image/png" }));
+  page.discogsWrites = [];
   await page.route("https://api.discogs.com/**", r => {
     const u = new URL(r.request().url());
     if (u.searchParams.get("token") !== "test-token") return r.fulfill({ status: 401, body: '{"message":"You must authenticate"}' });
+    const m = r.request().method();
+    if (m !== "GET") { page.discogsWrites.push(`${m} ${u.pathname}`); return r.fulfill({ status: m === "DELETE" ? 204 : 201, contentType: "application/json", body: m === "DELETE" ? "" : '{"instance_id":1}' }); }
     if (u.pathname === "/database/search") return r.fulfill({ path: path.join(FX, "discogs-search.json") });
     if (u.pathname === "/oauth/identity") return r.fulfill({ path: path.join(FX, "discogs-identity.json") });
     if (u.pathname === "/users/testeur/collection/folders/0/releases") return r.fulfill({ path: path.join(FX, "discogs-collection.json") });
@@ -52,6 +55,21 @@ async function setup(browser, { offline = false } = {}) {
     return r.fulfill({ status: 404, body: "{}" });
   });
   if (offline) await page.route("https://musicbrainz.org/**", r => r.abort());
+  // Réponses MusicBrainz enregistrées (tests stables et polis envers leur serveur). LIVE_MB=1 pour interroger le vrai service.
+  else if (!process.env.LIVE_MB) await page.route("https://musicbrainz.org/**", r => {
+    const u = new URL(r.request().url());
+    const query = u.searchParams.get("query") || "";
+    const slug = x => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    let name = "";
+    const bc = query.match(/barcode:(\d+)/);
+    if (bc) name = `barcode-${bc[1]}`;
+    else {
+      const t = query.match(/releasegroup:"([^"]*)"/), a = query.match(/artist:"([^"]*)"/);
+      if (t && a) name = `rg-${slug(a[1])}-${slug(t[1])}`;
+    }
+    const f = path.join(FX, "mb", name + ".json");
+    return name && fs.existsSync(f) ? r.fulfill({ path: f, contentType: "application/json" }) : r.continue();
+  });
   await page.goto(BASE);
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -73,7 +91,7 @@ async function manualAdd(page, a, list = "collection") {
   await page.fill("#f-artist", a.artist);
   await page.fill("#f-title", a.title);
   await page.click("#btn-find-cover");
-  await page.waitForSelector("#cover-results .cover-opt[data-i]", { timeout: 20000 });
+  await page.waitForSelector("#cover-results .cover-opt[data-i]", { timeout: 45000 }); // MusicBrainz peut être lent
   // Choisit le premier candidat dont le titre correspond
   const idx = await page.$$eval("#cover-results .cover-opt[data-i]", (els, [t, y]) => {
     const ok = e => e.title.toLowerCase().endsWith(t.toLowerCase());
@@ -98,7 +116,7 @@ async function run(browser, pass) {
     assert((await p.textContent("#empty")).includes("collection est vide"), "texte inattendu");
   });
 
-  await T("Ajout manuel + choix de pochette (3 albums réels via MusicBrainz)", async p => {
+  await T("Ajout manuel + choix de pochette (3 albums, réponses MusicBrainz réelles enregistrées)", async p => {
     for (const a of ALBUMS) await manualAdd(p, a);
     const recs = await p.evaluate(() => window.__sv.store.all());
     assert(recs.length === 3, `3 vinyles attendus, ${recs.length} trouvés`);
@@ -320,7 +338,7 @@ async function run(browser, pass) {
     await p.evaluate(id => window.__sv.store.remove(id), id);
   });
 
-  await T("Scan : code tapé, sans jeton Discogs (MusicBrainz réel)", async p => {
+  await T("Scan : code tapé, sans jeton Discogs (MusicBrainz)", async p => {
     await p.click("#btn-scan");
     await p.fill("#f-manual-barcode", "888751119215");
     await p.click("#form-barcode button");
@@ -527,6 +545,30 @@ async function runV12(browser, pass) {
     assert(suf.list === "wishlist" && suf.color === "Transparent" && suf.genre === "Folk", JSON.stringify(suf));
     assert(all.filter(x => /kind of blue$/i.test(x.title) && x.list === "collection").length === 1, "doublon importé");
     await p.click("#dlg-settings [data-close]");
+  });
+
+  await T("Envoi vers Discogs : aperçu, confirmation, appels corrects", async p => {
+    await p.evaluate(async () => { await window.__sv.store.add({ artist: "Sufjan Stevens", title: "Carrie & Lowell (acheté)", list: "collection", discogsId: 21 }); });
+    await p.click("#btn-settings");
+    await p.click("#btn-discogs-push");
+    await p.waitForSelector(".push-plan", { timeout: 20000 });
+    assert(p.discogsWrites.length === 0, "envoi avant confirmation !");
+    const t = (await p.textContent(".push-plan")).replace(/\s+/g, " ");
+    assert(t.includes("testeur") && t.includes("2 à ajouter à ta collection Discogs") && !t.includes("wantlist :") && t.includes("Retirer de ta wantlist les 1 disque"), t);
+    assert(t.includes("introuvable") && t.includes("Laurel Hell"), "vinyle introuvable non signalé : " + t);
+    await p.click("#btn-push-go");
+    await p.waitForFunction(() => /modification\(s\) envoyée/.test(document.getElementById("push-box").textContent));
+    const w = [...p.discogsWrites].sort();
+    assert(JSON.stringify(w) === JSON.stringify(["DELETE /users/testeur/wants/21", "POST /users/testeur/collection/folders/1/releases/21", "POST /users/testeur/collection/folders/1/releases/7654321"]), JSON.stringify(w));
+    assert((await p.textContent("#push-box")).includes("3 modification(s) envoyée(s)"), await p.textContent("#push-box"));
+    // Annuler n'envoie rien
+    p.discogsWrites.length = 0;
+    await p.click("#btn-discogs-push");
+    await p.waitForSelector(".push-plan", { timeout: 20000 });
+    if (await p.$("#btn-push-cancel")) await p.click("#btn-push-cancel");
+    assert(p.discogsWrites.length === 0, "envoi malgré l'annulation");
+    await p.click("#dlg-settings [data-close]");
+    await p.evaluate(() => window.__sv.store.remove(window.__sv.store.all().find(x => x.title === "Carrie & Lowell (acheté)").id));
   });
 
   await T("Simplifications : sauvegarde rangée dans « Avancé »", async p => {

@@ -242,3 +242,6 @@ dialog.sheet > form, dialog.sheet > div.inner { padding: 18px 18px calc(18px + v
 .shared-view h1 { font-size: 28px; margin: 10px 0 4px; letter-spacing: -0.02em; }
 body.sharing > :not(.shared-view):not(.toast):not(script) { display: none !important; }
 body.sharing { padding-bottom: 20px; }
+.push-plan { background: var(--soft); border-radius: 14px; padding: 12px 14px; margin-top: 10px; font-size: 15px; }
+.push-plan ul { margin: 4px 0 10px; padding-left: 18px; }
+.push-plan p { margin: 6px 0; }

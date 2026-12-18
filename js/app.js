@@ -1,8 +1,8 @@
 import { Store } from "./store.js";
 import { searchAlbums, GENRES } from "./lookup.js";
 import { VERSION } from "./version.js";
-import { CONDITIONS, CONDITION_LABELS, fetchDiscogsAccount, setMinGap } from "./discogs.js";
-import { refreshPrices, autoCheckAlerts } from "./prices.js";
+import { CONDITIONS, CONDITION_LABELS, fetchDiscogsAccount, setMinGap, discogsIdentity, discogsAccountIds, addToDiscogsCollection, addToDiscogsWantlist, removeFromDiscogsWantlist } from "./discogs.js";
+import { refreshPrices, autoCheckAlerts, linkToDiscogs } from "./prices.js";
 import { renderStats } from "./stats.js";
 
 const store = new Store(window.SV_CONFIG || {});
@@ -250,7 +250,7 @@ function showDetail(id) {
     if (a.dataset.act === "move") {
       await store.update(r.id, { list: other, deal: null, ...(other === "collection" ? { acquiredAt: Date.now(), boughtAt: r.boughtAt || today() } : {}) });
       closeSheet(dlg);
-      if (other === "collection") { toast("Ajouté à ta collection : note le prix payé"); openEdit(r.id); setTimeout(() => $("f-paid").focus(), 80); }
+      if (other === "collection") { toast("Ajouté à ta collection : note le prix payé"); openEdit(r.id); setTimeout(() => { const a = document.activeElement; if (!a || !a.matches("input, textarea, select") || a === $("f-paid")) $("f-paid").focus(); }, 80); }
       else toast("Déplacé dans la wishlist");
     } else if (a.dataset.act === "edit") {
       closeSheet(dlg); openEdit(r.id);
@@ -305,7 +305,8 @@ export function openEdit(id = null, prefill = {}, extra = null) {
       <button type="button" class="cover-opt sel" data-cur><img src="${esc(r.cover)}" alt=""><small>Actuelle</small></button>`;
   } else { box.hidden = true; box.innerHTML = ""; }
   openSheet($("dlg-edit"));
-  if (!id && !prefill.artist) setTimeout(() => $("f-artist").focus(), 50);
+  // Place le curseur sur « Artiste », sauf si l'utilisateur a déjà commencé à saisir ailleurs.
+  if (!id && !prefill.artist) setTimeout(() => { if (!$("dlg-edit").contains(document.activeElement) || document.activeElement === $("dlg-edit") || document.activeElement.matches("[data-close], .icon-btn")) $("f-artist").focus(); }, 50);
 }
 window.__sv.openEdit = openEdit;
 
@@ -495,6 +496,70 @@ $("btn-discogs-import").addEventListener("click", async () => {
   } catch (e) {
     st.textContent = "Import impossible : " + e.message;
   } finally { btn.disabled = false; }
+});
+
+/* ---------- Envoi vers Discogs (aperçu puis confirmation) ---------- */
+let pushPlan = null;
+$("btn-discogs-push").addEventListener("click", async () => {
+  const token = $("f-discogs").value.trim() || store.getSetting("discogsToken");
+  const box = $("push-box"), btn = $("btn-discogs-push");
+  if (!token) { toast("Colle d'abord ton jeton Discogs"); return; }
+  btn.disabled = true; pushPlan = null;
+  const st = msg => { box.innerHTML = `<p class="muted">${esc(msg)}</p>`; };
+  try {
+    await store.setSettings({ discogsToken: token });
+    st("Connexion à Discogs…");
+    const username = await discogsIdentity(token);
+    const ids = await discogsAccountIds(token, username, st);
+    const mine = store.all();
+    const unlinked = mine.filter(r => !r.discogsId);
+    let i = 0;
+    for (const r of unlinked) {
+      st(`Recherche des pressages sur Discogs : ${++i}/${unlinked.length}`);
+      const id = await linkToDiscogs(r, token).catch(() => null);
+      if (id) await store.update(r.id, { discogsId: id, discogsUrl: `https://www.discogs.com/release/${id}` });
+    }
+    const all = store.all();
+    const uniq = arr => { const seen = new Set(); return arr.filter(r => !seen.has(r.discogsId) && seen.add(r.discogsId)); };
+    const localCol = new Set(all.filter(r => r.list === "collection" && r.discogsId).map(r => r.discogsId));
+    pushPlan = {
+      token, username,
+      toCollection: uniq(all.filter(r => r.list === "collection" && r.discogsId && !ids.collection.has(r.discogsId))),
+      toWants: uniq(all.filter(r => r.list === "wishlist" && r.discogsId && !ids.wants.has(r.discogsId) && !ids.collection.has(r.discogsId) && !localCol.has(r.discogsId))),
+      fromWants: uniq(all.filter(r => r.list === "collection" && r.discogsId && ids.wants.has(r.discogsId))),
+      notFound: all.filter(r => !r.discogsId),
+    };
+    const p = pushPlan, li = arr => arr.slice(0, 8).map(r => `<li>${esc(r.artist)} · ${esc(r.title)}</li>`).join("") + (arr.length > 8 ? `<li>… et ${arr.length - 8} autre(s)</li>` : "");
+    const nothing = !p.toCollection.length && !p.toWants.length && !p.fromWants.length;
+    box.innerHTML = `<div class="push-plan">
+      <p><b>Compte Discogs : ${esc(username)}</b></p>
+      ${p.toCollection.length ? `<p>${p.toCollection.length} à ajouter à ta collection Discogs :</p><ul>${li(p.toCollection)}</ul>` : ""}
+      ${p.toWants.length ? `<p>${p.toWants.length} à ajouter à ta wantlist :</p><ul>${li(p.toWants)}</ul>` : ""}
+      ${p.fromWants.length ? `<label class="field check"><input type="checkbox" id="f-push-unwant" checked><span>Retirer de ta wantlist les ${p.fromWants.length} disque(s) que tu as achetés</span></label>` : ""}
+      ${p.notFound.length ? `<p class="muted">${p.notFound.length} vinyle(s) introuvable(s) sur Discogs, ignoré(s) : ${p.notFound.slice(0, 5).map(r => esc(r.title)).join(", ")}${p.notFound.length > 5 ? "…" : ""}</p>` : ""}
+      ${nothing ? `<p>Ton Discogs est déjà à jour.</p>` : `<div class="row"><button type="button" class="btn ghost" id="btn-push-cancel">Annuler</button><button type="button" class="btn primary" id="btn-push-go">Envoyer vers Discogs</button></div>`}
+    </div>`;
+  } catch (e) {
+    st("Envoi impossible : " + e.message);
+  } finally { btn.disabled = false; }
+});
+$("push-box").addEventListener("click", async e => {
+  if (e.target.id === "btn-push-cancel") { pushPlan = null; $("push-box").innerHTML = ""; return; }
+  if (e.target.id !== "btn-push-go" || !pushPlan) return;
+  const p = pushPlan, box = $("push-box");
+  const unwant = $("f-push-unwant")?.checked ? p.fromWants : [];
+  pushPlan = null;
+  const total = p.toCollection.length + p.toWants.length + unwant.length;
+  let done = 0, failed = 0;
+  const step = () => { box.innerHTML = `<p class="muted">Envoi vers Discogs : ${done}/${total}</p>`; };
+  step();
+  for (const [list, fn] of [[p.toCollection, addToDiscogsCollection], [p.toWants, addToDiscogsWantlist], [unwant, removeFromDiscogsWantlist]]) {
+    for (const r of list) {
+      try { await fn(p.token, p.username, r.discogsId); } catch (err) { failed++; console.warn(r.title, err); if (/invalide/.test(err.message)) break; }
+      done++; step();
+    }
+  }
+  box.innerHTML = `<p>${total - failed} modification(s) envoyée(s) à ton compte Discogs${failed ? `, ${failed} en échec (réessaie plus tard)` : ""}.</p>`;
 });
 
 /* ---------- Partage de la wishlist ---------- */

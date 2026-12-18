@@ -24,7 +24,7 @@ npm i -g playwright   # une fois
 node tests/e2e.cjs 3  # 3 passes complètes de tous les tests
 ```
 
-MusicBrainz est interrogé pour de vrai ; Discogs est simulé avec des réponses enregistrées dans `tests/fixtures` (l'API exige un jeton). Le scan caméra est testé avec une vidéo factice d'un code-barres.
+MusicBrainz répond avec de vraies réponses enregistrées dans `tests/fixtures/mb` (`LIVE_MB=1 node tests/e2e.cjs 3` pour interroger le vrai service) ; Discogs est simulé avec des réponses dans `tests/fixtures` (l'API exige un jeton). Le scan caméra est testé avec une vidéo factice d'un code-barres.
 
 ## Sources de données
 

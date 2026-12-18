@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 1.3.0 (18 décembre 2026)
+- Envoi vers Discogs (Réglages) : ajoute ta collection et ta wishlist à ton compte Discogs, après un aperçu à valider. Les disques achetés peuvent être retirés de ta wantlist.
+- Correction : le curseur ne saute plus dans le champ « Artiste » pendant la saisie d'un autre champ.
+
 ## 1.2.0 (18 décembre 2026)
 - Fiche : prix payé, date et magasin d'achat, état du disque et de la pochette, liens d'écoute (Spotify, Apple Music, Deezer).
 - « Je l'ai acheté » remplit la date du jour et propose de noter le prix payé.
