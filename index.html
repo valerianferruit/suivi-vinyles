@@ -27,10 +27,24 @@
 </nav>
 
 <div class="tools">
-  <label class="search">
-    <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3Zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z"/></svg>
-    <input id="q" type="search" placeholder="Artiste, album…" autocomplete="off">
-  </label>
+  <div class="search-row">
+    <label class="search">
+      <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3Zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z"/></svg>
+      <input id="q" type="search" placeholder="Artiste, album…" autocomplete="off">
+    </label>
+    <div class="sort-wrap">
+      <button id="btn-sort" class="icon-btn sort-btn" aria-label="Trier" aria-haspopup="menu" aria-expanded="false" title="Trier">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M3 6h18v2H3V6Zm3 5h12v2H6v-2Zm4 5h4v2h-4v-2Z"/></svg>
+      </button>
+      <div id="sort-menu" class="sort-menu" role="menu" hidden>
+        <button role="menuitemradio" data-sort="artist">Artiste (A → Z)</button>
+        <button role="menuitemradio" data-sort="year-asc">Année (plus ancien d'abord)</button>
+        <button role="menuitemradio" data-sort="year-desc">Année (plus récent d'abord)</button>
+        <button role="menuitemradio" data-sort="price-desc">Prix (plus cher d'abord)</button>
+        <button role="menuitemradio" data-sort="added">Ajouts récents</button>
+      </div>
+    </div>
+  </div>
   <div id="genres" class="chips" aria-label="Filtrer par genre"></div>
 </div>
 
@@ -67,7 +81,20 @@
     </div>
     <label class="field"><span>Artiste</span><input id="f-artist" name="artist" required autocomplete="off"></label>
     <label class="field"><span>Album</span><input id="f-title" name="title" required autocomplete="off"></label>
-    <button type="button" id="btn-find-cover" class="btn ghost wide">Chercher la pochette</button>
+    <div id="cover-zone" class="cover-zone">
+      <button type="button" id="btn-find-cover" class="btn ghost wide">Chercher la pochette</button>
+      <div class="row own-cover">
+        <label class="btn ghost file-btn">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5L9 4Zm3 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 2a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z"/></svg>
+          Prendre en photo<input id="f-cover-camera" type="file" accept="image/*" capture="environment" hidden>
+        </label>
+        <label class="btn ghost file-btn">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm1 2v9.6l4-4 3 3 3-3 4 4V6H5Zm10 2a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></svg>
+          Depuis la galerie<input id="f-cover-file" type="file" accept="image/*" hidden>
+        </label>
+      </div>
+      <p class="drop-hint muted">Ou glisse une image ici.</p>
+    </div>
     <div id="cover-results" class="covers" hidden></div>
     <div class="row">
       <label class="field"><span>Année</span><input id="f-year" name="year" inputmode="numeric" maxlength="4" pattern="\d{4}"></label>
@@ -133,6 +160,7 @@
         <label class="btn ghost file-btn">Importer<input id="f-import" type="file" accept="application/json" hidden></label>
       </div>
     </section>
+    <p class="muted version">Suivi Vinyles <span id="app-version"></span> · <a href="https://github.com/valerianferruit/suivi-vinyles/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Nouveautés</a></p>
     <div class="sheet-actions">
       <button type="submit" class="btn primary">Enregistrer</button>
     </div>

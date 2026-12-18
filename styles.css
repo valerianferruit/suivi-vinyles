@@ -181,3 +181,29 @@ dialog.sheet > form, dialog.sheet > div.inner { padding: 18px 18px calc(18px + v
 }
 .toast.show { opacity: 1; transform: translateX(-50%); }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+
+/* v1.1 : tri, pochette perso, version */
+.search-row { display: flex; gap: 8px; align-items: center; }
+.search-row .search { flex: 1; }
+.sort-wrap { position: relative; }
+.sort-btn { background: var(--soft); color: var(--ink); width: 46px; height: 46px; }
+.sort-btn.on { background: var(--ink); color: var(--bg); }
+.sort-menu {
+  position: absolute; right: 0; top: 52px; z-index: 20; min-width: 250px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.15);
+}
+.sort-menu button {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; border: 0; background: none;
+  text-align: left; padding: 10px 12px; border-radius: 10px; min-height: 44px; font-size: 15px;
+}
+.sort-menu button:hover { background: var(--soft); }
+.sort-menu button[aria-checked="true"] { font-weight: 600; }
+.sort-menu button[aria-checked="true"]::after { content: "✓"; }
+.cover-zone { border: 2px dashed transparent; border-radius: 14px; margin: 4px -6px; padding: 0 6px; transition: border-color .15s; }
+.cover-zone.drag { border-color: var(--ink); background: var(--soft); }
+.own-cover { gap: 8px; margin-top: 6px; }
+.own-cover .btn { font-size: 14px; }
+.drop-hint { margin: 6px 0 0; font-size: 13px; }
+@media (hover: none) { .drop-hint { display: none; } }
+.version { margin-top: 22px; text-align: center; font-size: 13px; }
+.version a { color: inherit; }

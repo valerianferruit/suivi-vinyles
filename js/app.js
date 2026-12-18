@@ -1,5 +1,6 @@
 import { Store } from "./store.js";
 import { searchAlbums, GENRES } from "./lookup.js";
+import { VERSION } from "./version.js";
 
 const store = new Store(window.SV_CONFIG || {});
 const $ = id => document.getElementById(id);
@@ -13,6 +14,7 @@ const state = {
   artist: "",      // filtre "page artiste"
   editingId: null,
   chosenCover: null,
+  sort: (() => { try { return localStorage.getItem("sv.sort") || "artist"; } catch { return "artist"; } })(),
 };
 window.__sv = { store, state }; // utile pour les tests
 
@@ -64,8 +66,42 @@ function filtered() {
     .filter(r => !state.genre || r.genre === state.genre)
     .filter(r => !state.artist || norm(r.artist) === norm(state.artist))
     .filter(r => !q || norm(`${r.artist} ${r.title} ${r.label || ""} ${r.year || ""}`).includes(q))
-    .sort((a, b) => norm(a.artist).localeCompare(norm(b.artist)) || String(a.year || "").localeCompare(String(b.year || "")));
+    .sort(SORTS[state.sort] || SORTS.artist);
 }
+
+// Tris disponibles ; les vinyles sans année ou sans prix vont toujours à la fin.
+const byArtist = (a, b) => norm(a.artist).localeCompare(norm(b.artist)) || String(a.year || "").localeCompare(String(b.year || "")) || norm(a.title).localeCompare(norm(b.title));
+const missingLast = (va, vb, dir) => (va == null || va === "") - (vb == null || vb === "") || (va == null || va === "" ? 0 : dir * (va - vb));
+const num = v => (v == null || v === "" || isNaN(+v)) ? null : +v;
+const SORTS = {
+  "artist": byArtist,
+  "year-asc": (a, b) => missingLast(num(a.year), num(b.year), 1) || byArtist(a, b),
+  "year-desc": (a, b) => missingLast(num(a.year), num(b.year), -1) || byArtist(a, b),
+  "price-desc": (a, b) => missingLast(num(a.price), num(b.price), -1) || byArtist(a, b),
+  "added": (a, b) => (b.addedAt || 0) - (a.addedAt || 0),
+};
+
+function renderSortMenu() {
+  document.querySelectorAll("#sort-menu [data-sort]").forEach(b => b.setAttribute("aria-checked", String(b.dataset.sort === state.sort)));
+  $("btn-sort").classList.toggle("on", state.sort !== "artist");
+}
+function toggleSortMenu(open) {
+  const m = $("sort-menu");
+  const show = open ?? m.hidden;
+  m.hidden = !show;
+  $("btn-sort").setAttribute("aria-expanded", String(show));
+}
+$("btn-sort").addEventListener("click", e => { e.stopPropagation(); renderSortMenu(); toggleSortMenu(); });
+$("sort-menu").addEventListener("click", e => {
+  const b = e.target.closest("[data-sort]");
+  if (!b) return;
+  state.sort = b.dataset.sort;
+  try { localStorage.setItem("sv.sort", state.sort); } catch {}
+  toggleSortMenu(false);
+  render();
+});
+document.addEventListener("click", e => { if (!e.target.closest(".sort-wrap")) toggleSortMenu(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") toggleSortMenu(false); });
 
 function renderCounts() {
   const all = store.all();
@@ -102,6 +138,7 @@ function renderArtistHeader(items) {
 
 function render() {
   renderCounts();
+  renderSortMenu();
   renderGenres();
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.list === state.list));
   const items = filtered();
@@ -268,6 +305,55 @@ $("btn-find-cover").addEventListener("click", async () => {
   }
 });
 
+/* Pochette personnelle : photo, galerie ou glisser-déposer */
+// Réduit l'image (500 px max, JPEG) pour qu'elle reste légère à stocker et synchroniser.
+async function imageToDataUrl(file, max = 500, quality = 0.78) {
+  if (!file || !/^image\//.test(file.type)) throw new Error("Ce fichier n'est pas une image");
+  let src;
+  try { src = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch {
+    src = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error("Image illisible")); i.src = URL.createObjectURL(file); });
+  }
+  const w = src.width, h = src.height;
+  // Recadrage carré centré, comme une pochette
+  const side = Math.min(w, h), size = Math.min(max, side);
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  c.getContext("2d").drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
+  return c.toDataURL("image/jpeg", quality);
+}
+
+async function useOwnCover(file) {
+  try {
+    const url = await imageToDataUrl(file);
+    state.chosenCover = { cover: url, mbid: "", own: true };
+    const box = $("cover-results");
+    box.hidden = false;
+    box.innerHTML = `<p class="cover-note">Ta pochette :</p>
+      <button type="button" class="cover-opt sel" data-cur><img src="${url}" alt="Pochette importée"><small>Ma photo</small></button>
+      <button type="button" class="cover-opt" data-none><div class="ph">Sans pochette</div><small>Aucune</small></button>`;
+    toast("Pochette ajoutée");
+  } catch (err) {
+    toast(err.message || "Image illisible");
+  }
+}
+for (const id of ["f-cover-camera", "f-cover-file"]) {
+  $(id).addEventListener("change", e => { const f = e.target.files[0]; if (f) useOwnCover(f); e.target.value = ""; });
+}
+{
+  const zone = $("dlg-edit");
+  const cz = $("cover-zone");
+  const hasFile = e => [...(e.dataTransfer?.types || [])].includes("Files");
+  zone.addEventListener("dragover", e => { if (!hasFile(e)) return; e.preventDefault(); cz.classList.add("drag"); });
+  zone.addEventListener("dragleave", e => { if (e.target === zone || !zone.contains(e.relatedTarget)) cz.classList.remove("drag"); });
+  zone.addEventListener("drop", e => {
+    if (!hasFile(e)) return;
+    e.preventDefault(); cz.classList.remove("drag");
+    const f = [...e.dataTransfer.files].find(f => f.type.startsWith("image/"));
+    if (f) useOwnCover(f); else toast("Dépose une image (JPEG, PNG…)");
+  });
+}
+
 $("cover-results").addEventListener("click", e => {
   const o = e.target.closest(".cover-opt");
   if (!o) return;
@@ -344,6 +430,7 @@ function renderSettings() {
       <button type="button" class="btn primary" id="btn-login">Recevoir le lien</button></div>`;
   }
   $("f-discogs").value = store.getSetting("discogsToken") || "";
+  $("app-version").textContent = "v" + VERSION;
 }
 $("btn-settings").addEventListener("click", () => { renderSettings(); openSheet($("dlg-settings")); });
 $("auth-box").addEventListener("click", async e => {
@@ -380,6 +467,8 @@ $("f-import").addEventListener("change", async e => {
   } catch { toast("Fichier invalide"); }
   e.target.value = "";
 });
+
+addEventListener("sv-storage-full", () => toast(store.signedIn ? "Mémoire du navigateur pleine : tes vinyles restent sauvegardés en ligne" : "Mémoire du navigateur pleine : active la synchro dans Réglages"));
 
 /* ---------- Démarrage ---------- */
 render();

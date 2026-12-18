@@ -236,6 +236,82 @@ async function run(browser, pass) {
     await p.click("#dlg-settings [data-close]");
   });
 
+  await T("Version affichée dans Réglages", async p => {
+    await p.click("#btn-settings");
+    const v = await p.textContent("#app-version");
+    const src = fs.readFileSync(path.join(ROOT, "js/version.js"), "utf8").match(/"([\d.]+)"/)[1];
+    assert(v === "v" + src, `version affichée « ${v} » au lieu de v${src}`);
+    assert(fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8").includes(`## ${src}`), "version absente du CHANGELOG");
+    await p.click("#dlg-settings [data-close]");
+  });
+
+  await T("Tri : année, artiste, prix, ajouts récents (choix mémorisé)", async p => {
+    await p.evaluate(async () => {
+      const s = window.__sv.store;
+      const id = n => s.all().find(r => r.title === n).id;
+      await s.update(id("Kind of Blue"), { price: 30 });
+      await s.update(id("Folklore"), { price: 45, year: "2020" });
+    });
+    const titles = () => p.$$eval("#grid .card .t", els => els.map(e => e.textContent));
+    const pick = async k => { await p.click("#btn-sort"); assert(await p.isVisible("#sort-menu"), "menu de tri fermé"); await p.click(`#sort-menu [data-sort="${k}"]`); assert(!(await p.isVisible("#sort-menu")), "menu resté ouvert"); };
+    await pick("year-asc");
+    assert(JSON.stringify(await titles()) === JSON.stringify(["Kind of Blue", "Jolene", "American Football", "Folklore"]), `année ↑ : ${await titles()}`);
+    await pick("year-desc");
+    assert(JSON.stringify(await titles()) === JSON.stringify(["Folklore", "American Football", "Jolene", "Kind of Blue"]), `année ↓ : ${await titles()}`);
+    await pick("price-desc");
+    const t = await titles();
+    assert(t[0] === "Folklore" && t[1] === "Jolene" && t[2] === "Kind of Blue" && t[3] === "American Football", `prix : ${t}`);
+    await pick("artist");
+    assert(JSON.stringify(await titles()) === JSON.stringify(["American Football", "Jolene", "Kind of Blue", "Folklore"]), `artiste : ${await titles()}`);
+    await pick("year-desc");
+    await p.reload(); await p.waitForSelector("#grid .card");
+    assert((await titles())[0] === "Folklore", "le tri choisi n'est pas mémorisé");
+    await pick("artist");
+  });
+
+  await T("Pochette perso : import depuis la galerie", async p => {
+    await p.click("#btn-add");
+    await p.fill("#f-artist", "Groupe Local"); await p.fill("#f-title", "Démo introuvable");
+    await p.setInputFiles("#f-cover-file", path.join(FX, "cover.png"));
+    await p.waitForSelector('#cover-results img[alt="Pochette importée"]');
+    await p.click("#btn-save");
+    const r = await p.evaluate(() => window.__sv.store.all().find(x => x.title === "Démo introuvable"));
+    assert(r && r.cover.startsWith("data:image/jpeg;base64,"), "pochette non enregistrée");
+    assert(r.cover.length < 120000, `image trop lourde (${r.cover.length})`);
+    const dims = await p.evaluate(src => new Promise(ok => { const i = new Image(); i.onload = () => ok([i.width, i.height]); i.src = src; }), r.cover);
+    assert(dims[0] === dims[1] && dims[0] <= 500, `dimensions ${dims}`);
+    assert(await p.isVisible(`#grid .card[data-id="${r.id}"] img.cover`), "pochette non affichée dans la grille");
+  });
+
+  await T("Pochette perso : appareil photo et glisser-déposer", async p => {
+    assert(await p.getAttribute("#f-cover-camera", "capture") === "environment", "le bouton photo n'ouvre pas la caméra");
+    const id = await p.evaluate(() => window.__sv.store.all().find(x => x.title === "Démo introuvable").id);
+    await p.click(`#grid .card[data-id="${id}"]`);
+    await p.click('#dlg-detail [data-act="edit"]');
+    // Glisser-déposer d'une image (PNG 300x200 rouge, recadrée en carré)
+    await p.evaluate(async () => {
+      const c = document.createElement("canvas"); c.width = 300; c.height = 200;
+      const g = c.getContext("2d"); g.fillStyle = "#c00"; g.fillRect(0, 0, 300, 200);
+      const blob = await new Promise(ok => c.toBlob(ok, "image/png"));
+      const dt = new DataTransfer(); dt.items.add(new File([blob], "photo.png", { type: "image/png" }));
+      const zone = document.getElementById("dlg-edit");
+      zone.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+      zone.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await p.waitForSelector('#cover-results img[alt="Pochette importée"]');
+    await p.click("#btn-save");
+    const r = await p.evaluate(id => window.__sv.store.get(id), id);
+    const info = await p.evaluate(src => new Promise(ok => { const i = new Image(); i.onload = () => { const c = document.createElement("canvas"); c.width = i.width; c.height = i.height; const g = c.getContext("2d"); g.drawImage(i, 0, 0); ok([i.width, i.height, ...g.getImageData(5, 5, 1, 1).data.slice(0, 3)]); }; i.src = src; }), r.cover);
+    assert(info[0] === 200 && info[1] === 200, `recadrage carré attendu, ${info[0]}x${info[1]}`);
+    assert(info[2] > 150 && info[3] < 60, `couleur inattendue ${info.slice(2)}`);
+    // Un fichier qui n'est pas une image est refusé
+    await p.click("#btn-add");
+    await p.setInputFiles("#f-cover-file", { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+    await p.waitForFunction(() => document.getElementById("toast").textContent.includes("pas une image"));
+    await p.click("#dlg-edit [data-close]");
+    await p.evaluate(id => window.__sv.store.remove(id), id);
+  });
+
   await T("Scan : code tapé, sans jeton Discogs (MusicBrainz réel)", async p => {
     await p.click("#btn-scan");
     await p.fill("#f-manual-barcode", "888751119215");

@@ -6,7 +6,8 @@ function readLS(key, fallback) {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
 function writeLS(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota ou mode privé */ }
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch { globalThis.dispatchEvent?.(new Event("sv-storage-full")); /* quota ou mode privé */ }
 }
 
 export function uid() {
