@@ -1,6 +1,9 @@
 import { Store } from "./store.js";
 import { searchAlbums, GENRES } from "./lookup.js";
 import { VERSION } from "./version.js";
+import { CONDITIONS, CONDITION_LABELS, fetchDiscogsAccount, setMinGap } from "./discogs.js";
+import { refreshPrices, autoCheckAlerts } from "./prices.js";
+import { renderStats } from "./stats.js";
 
 const store = new Store(window.SV_CONFIG || {});
 const $ = id => document.getElementById(id);
@@ -148,8 +151,9 @@ function render() {
       ${coverImg(r)}
       <div class="t">${esc(r.title)}</div>
       <div class="a">${esc(r.artist)}${r.year ? " · " + esc(r.year) : ""}</div>
-      ${r.limited ? `<span class="badge">${esc(r.color || "Édition limitée")}</span>` : ""}
+      ${r.deal ? `<span class="badge deal">Dispo à ${euro(r.deal.price)}</span>` : r.limited ? `<span class="badge">${esc(r.color || "Édition limitée")}</span>` : ""}
     </button>`).join("");
+  renderAlerts();
   const empty = $("empty");
   if (items.length) { empty.hidden = true; return; }
   empty.hidden = false;
@@ -160,6 +164,16 @@ function render() {
       ? `<strong>Ta collection est vide</strong>Ajoute ton premier vinyle avec le bouton « Ajouter ».`
       : `<strong>Ta wishlist est vide</strong>Scanne un vinyle en boutique ou ajoute-le à la main.`;
 }
+
+function renderAlerts() {
+  const el = $("alerts");
+  const deals = store.all().filter(r => r.list === "wishlist" && r.deal);
+  if (state.list !== "wishlist" || !deals.length || state.artist) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<b>${deals.length === 1 ? "1 disque de ta wishlist est" : `${deals.length} disques de ta wishlist sont`} sous ton prix</b>` +
+    deals.map(r => `<button data-id="${esc(r.id)}">${esc(r.artist)} · ${esc(r.title)} : ${euro(r.deal.price)} (ton max ${euro(r.maxPrice)})</button>`).join("");
+}
+$("alerts").addEventListener("click", e => { const b = e.target.closest("[data-id]"); if (b) showDetail(b.dataset.id); });
 
 store.onChange(render);
 
@@ -186,6 +200,12 @@ $("grid").addEventListener("click", e => {
 });
 
 /* ---------- Fiche détail ---------- */
+function listenLinks(r) {
+  const q = encodeURIComponent(`${r.artist} ${r.title}`);
+  return [["Spotify", `https://open.spotify.com/search/${q}`], ["Apple Music", `https://music.apple.com/fr/search?term=${q}`], ["Deezer", `https://www.deezer.com/search/${q}`]]
+    .map(([n, u]) => `<a href="${u}" target="_blank" rel="noopener">Écouter sur ${n}</a>`).join("");
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 function showDetail(id) {
   const r = store.get(id);
   if (!r) return;
@@ -203,9 +223,14 @@ function showDetail(id) {
         <div class="fact"><span>Genre</span><b>${esc(r.genre || "—")}</b></div>
         <div class="fact"><span>Vinyle</span><b>${esc(r.color || "Noir")}${r.limited ? " · limitée" : ""}</b></div>
         <div class="fact"><span>Label</span><b>${esc(r.label || "—")}</b></div>
-        <div class="fact"><span>Rareté</span><b class="stars" aria-label="${r.rarity || 0} sur 5">${stars(r.rarity)}</b></div>
-        <div class="fact"><span>Prix${r.priceKind ? " " + esc(r.priceKind) : " moyen"}</span><b>${euro(r.price)}</b></div>
+        ${r.rarity ? `<div class="fact"><span>Rareté</span><b class="stars" aria-label="${r.rarity} sur 5">${stars(r.rarity)}</b></div>` : ""}
+        <div class="fact"><span>Prix Discogs${r.priceKind ? " " + esc(r.priceKind) : ""}</span><b>${euro(r.price)}</b></div>
+        ${r.list === "collection" ? `<div class="fact"><span>Prix payé</span><b>${euro(r.paid)}</b></div>` : `<div class="fact"><span>Alerte sous</span><b>${euro(r.maxPrice)}</b></div>`}
+        ${r.media || r.sleeve ? `<div class="fact"><span>État disque / pochette</span><b>${esc(r.media || "—")} / ${esc(r.sleeve || "—")}</b></div>` : ""}
+        ${r.boughtAt || r.shop ? `<div class="fact"><span>Acheté</span><b>${esc([r.boughtAt ? new Date(r.boughtAt + "T12:00").toLocaleDateString("fr-FR") : "", r.shop].filter(Boolean).join(" · "))}</b></div>` : ""}
       </div>
+      ${r.deal ? `<p class="warn">En vente à ${euro(r.deal.price)} sur Discogs, sous ton prix de ${euro(r.maxPrice)}.</p>` : ""}
+      <div class="listen">${listenLinks(r)}</div>
       ${r.have != null ? `<p class="muted">Sur Discogs : ${esc(r.have)} personnes l'ont, ${esc(r.want ?? 0)} le veulent${r.numForSale != null ? `, ${esc(r.numForSale)} en vente` : ""}.</p>` : ""}
       ${r.edition ? `<p class="muted">Édition : ${esc(r.edition)}</p>` : ""}
       ${r.discogsUrl && /^https:\/\/www\.discogs\.com\//.test(r.discogsUrl) ? `<p><a href="${esc(r.discogsUrl)}" target="_blank" rel="noopener">Voir sur Discogs</a></p>` : ""}
@@ -223,9 +248,10 @@ function showDetail(id) {
     if (art) { closeSheet(dlg); openArtist(art.dataset.artist); return; }
     if (!a) return;
     if (a.dataset.act === "move") {
-      await store.update(r.id, { list: other, ...(other === "collection" ? { acquiredAt: Date.now() } : {}) });
+      await store.update(r.id, { list: other, deal: null, ...(other === "collection" ? { acquiredAt: Date.now(), boughtAt: r.boughtAt || today() } : {}) });
       closeSheet(dlg);
-      toast(other === "collection" ? "Ajouté à ta collection" : "Déplacé dans la wishlist");
+      if (other === "collection") { toast("Ajouté à ta collection : note le prix payé"); openEdit(r.id); setTimeout(() => $("f-paid").focus(), 80); }
+      else toast("Déplacé dans la wishlist");
     } else if (a.dataset.act === "edit") {
       closeSheet(dlg); openEdit(r.id);
     } else if (a.dataset.act === "delete") {
@@ -251,7 +277,13 @@ function openArtist(name) {
 
 /* ---------- Ajout / modification ---------- */
 const form = $("form-edit");
-const FIELDS = ["artist", "title", "year", "genre", "color", "label", "barcode", "rarity", "price", "notes"];
+const FIELDS = ["artist", "title", "year", "genre", "color", "label", "barcode", "rarity", "price", "notes", "media", "sleeve", "paid", "boughtAt", "shop", "maxPrice"];
+const condOptions = `<option value="">Non précisé</option>` + CONDITIONS.map(([k]) => `<option value="${k}">${CONDITION_LABELS[k]}</option>`).join("");
+$("f-media").innerHTML = condOptions;
+$("f-sleeve").innerHTML = condOptions;
+const syncListAttr = () => { form.dataset.list = form.list.value; };
+form.addEventListener("change", e => { if (e.target.name === "list") syncListAttr(); });
+const money = v => { if (v == null || String(v).trim() === "") return null; const n = parseFloat(String(v).replace(/\s/g, "").replace(",", ".")); return isNaN(n) || n < 0 ? NaN : Math.round(n * 100) / 100; };
 
 export function openEdit(id = null, prefill = {}, extra = null) {
   state.editingId = id;
@@ -261,6 +293,8 @@ export function openEdit(id = null, prefill = {}, extra = null) {
   FIELDS.forEach(f => { $("f-" + f).value = r[f] ?? ""; });
   $("f-limited").checked = !!r.limited;
   form.list.value = r.list || state.list;
+  syncListAttr();
+  $("shop-list").innerHTML = [...new Set(store.all().map(x => x.shop).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join("");
   state.chosenCover = r.cover ? { cover: r.cover, mbid: r.mbid || "" } : null;
   $("edit-title").textContent = id ? "Modifier le vinyle" : "Ajouter un vinyle";
   $("btn-save").textContent = id ? "Enregistrer" : "Ajouter";
@@ -375,10 +409,20 @@ form.addEventListener("submit", async e => {
   if (!data.artist || !data.title) { toast("L'artiste et l'album sont obligatoires"); return; }
   if (data.year && !/^\d{4}$/.test(data.year)) { toast("L'année doit avoir 4 chiffres"); return; }
   data.rarity = data.rarity ? Math.min(5, Math.max(1, parseInt(data.rarity, 10))) : null;
-  data.price = data.price ? Math.round(parseFloat(data.price.replace(",", ".")) * 100) / 100 : null;
+  for (const k of ["price", "paid", "maxPrice"]) {
+    data[k] = money(data[k]);
+    if (Number.isNaN(data[k])) { toast("Montant invalide"); $("f-" + k).focus(); return; }
+  }
+  if (data.boughtAt && !/^\d{4}-\d{2}-\d{2}$/.test(data.boughtAt)) data.boughtAt = "";
+  const before = state.editingId ? store.get(state.editingId) : null;
+  if (data.rarity != null && data.rarity !== (before?.rarity ?? null)) data.rarityManual = true;
+  if (data.rarity == null) data.rarityManual = false;
   data.limited = $("f-limited").checked;
   data.list = form.list.value;
   data.cover = state.chosenCover?.cover || "";
+  if (data.cover.startsWith("data:")) data.cover = await store.uploadCover(data.cover);
+  if (data.list === "collection") data.maxPrice = null;
+  if (data.list === "wishlist") data.deal = before?.maxPrice === data.maxPrice ? (before?.deal ?? null) : null;
   data.mbid = state.chosenCover?.mbid || "";
   const dup = store.findDuplicate(data, state.editingId);
   if (dup && !form.dataset.dupOk) {
@@ -431,7 +475,85 @@ function renderSettings() {
   }
   $("f-discogs").value = store.getSetting("discogsToken") || "";
   $("app-version").textContent = "v" + VERSION;
+  renderShareBox();
 }
+
+/* ---------- Import Discogs ---------- */
+$("btn-discogs-import").addEventListener("click", async () => {
+  const token = $("f-discogs").value.trim() || store.getSetting("discogsToken");
+  if (!token) { toast("Colle d'abord ton jeton Discogs"); return; }
+  const btn = $("btn-discogs-import"), st = $("import-status");
+  btn.disabled = true;
+  try {
+    await store.setSettings({ discogsToken: token });
+    st.textContent = "Connexion à Discogs…";
+    const acc = await fetchDiscogsAccount(token, msg => { st.textContent = msg; });
+    const known = new Set(store.all().map(r => r.discogsId).filter(Boolean));
+    const fresh = [...acc.collection, ...acc.wishlist].filter(r => !known.has(r.discogsId) && !store.findDuplicate({ artist: r.artist, title: r.title }));
+    const n = await store.importMany(fresh);
+    st.textContent = `${n} vinyle(s) importé(s) depuis le compte ${acc.username} (${acc.collection.length} en collection, ${acc.wishlist.length} en wantlist, doublons ignorés). Les prix s'actualisent depuis l'écran Stats.`;
+  } catch (e) {
+    st.textContent = "Import impossible : " + e.message;
+  } finally { btn.disabled = false; }
+});
+
+/* ---------- Partage de la wishlist ---------- */
+const shareUrl = t => `${location.origin}${location.pathname}?share=${t}`;
+async function renderShareBox() {
+  const box = $("share-box");
+  if (!store.syncEnabled || !store.signedIn) { box.innerHTML = `<p class="muted">Connecte-toi (Synchronisation) pour créer un lien de partage.</p>`; return; }
+  box.innerHTML = `<p class="muted">Chargement…</p>`;
+  let t = null;
+  try { t = await store.getShareToken(false); } catch {}
+  box.innerHTML = t
+    ? `<p class="muted">Tes proches voient ta wishlist avec ce lien, sans pouvoir la modifier ni voir tes notes.</p>
+       <div class="share-link"><input id="share-url" readonly value="${esc(shareUrl(t))}"><button type="button" class="btn ghost" id="btn-share-copy">Copier</button></div>
+       <button type="button" class="btn danger" id="btn-share-revoke">Désactiver le lien</button>`
+    : `<p class="muted">Crée un lien pour montrer ta wishlist (pratique pour les cadeaux).</p>
+       <button type="button" class="btn ghost" id="btn-share-create">Créer un lien de partage</button>`;
+}
+$("share-box").addEventListener("click", async e => {
+  try {
+    if (e.target.id === "btn-share-create") { await store.getShareToken(true); await renderShareBox(); toast("Lien créé"); }
+    if (e.target.id === "btn-share-revoke") { await store.revokeShare(); await renderShareBox(); toast("Lien désactivé"); }
+    if (e.target.id === "btn-share-copy") {
+      const url = $("share-url").value;
+      try { await navigator.clipboard.writeText(url); toast("Lien copié"); }
+      catch { $("share-url").select(); toast("Sélectionné : copie-le"); }
+    }
+  } catch (err) { toast("Partage indisponible : " + (err.message || err)); }
+});
+
+async function showSharedView(token) {
+  document.body.classList.add("sharing");
+  const el = $("shared-view");
+  el.hidden = false;
+  el.innerHTML = `<p class="muted">Chargement de la wishlist…</p>`;
+  try {
+    const items = await store.fetchShared(token);
+    el.innerHTML = `<h1>Wishlist vinyles</h1><p class="muted">${items.length} disque(s) recherché(s). Lecture seule.</p>
+      <div class="grid" style="margin-top:18px">${items.map(r => `
+        <div class="card">${coverImg(r)}<div class="t">${esc(r.title)}</div><div class="a">${esc(r.artist)}${r.year ? " · " + esc(r.year) : ""}</div>
+        ${r.color && r.color !== "Noir" ? `<span class="badge">${esc(r.color)}</span>` : ""}</div>`).join("")}</div>`;
+  } catch {
+    el.innerHTML = `<h1>Lien invalide</h1><p class="muted">Ce lien de partage n'existe pas ou a été désactivé.</p>`;
+  }
+}
+
+/* ---------- Stats et prix ---------- */
+$("btn-stats").addEventListener("click", () => { renderStats($("stats-body"), store.all()); $("refresh-status").textContent = ""; openSheet($("dlg-stats")); });
+$("btn-refresh-prices").addEventListener("click", async () => {
+  const token = store.getSetting("discogsToken");
+  const st = $("refresh-status"), btn = $("btn-refresh-prices");
+  if (!token) { st.textContent = "Ajoute ton jeton Discogs dans Réglages pour actualiser les prix."; return; }
+  btn.disabled = true;
+  try {
+    const res = await refreshPrices(store, { token, onProgress: (i, n, r) => { st.textContent = `Actualisation ${i}/${n} : ${r.title}`; } });
+    st.textContent = `${res.updated} prix actualisé(s) sur ${res.total}.${res.deals ? ` ${res.deals} alerte(s) de prix dans ta wishlist.` : ""}`;
+    renderStats($("stats-body"), store.all());
+  } catch (e) { st.textContent = e.message; }
+  finally { btn.disabled = false; }
+});
 $("btn-settings").addEventListener("click", () => { renderSettings(); openSheet($("dlg-settings")); });
 $("auth-box").addEventListener("click", async e => {
   if (e.target.id === "btn-login") {
@@ -470,9 +592,29 @@ $("f-import").addEventListener("change", async e => {
 
 addEventListener("sv-storage-full", () => toast(store.signedIn ? "Mémoire du navigateur pleine : tes vinyles restent sauvegardés en ligne" : "Mémoire du navigateur pleine : active la synchro dans Réglages"));
 
+/* ---------- File d'attente des scans hors connexion ---------- */
+async function flushScanQueue() {
+  if (!navigator.onLine) return;
+  const mod = await import("./scan.js");
+  const res = await mod.processQueue({ store });
+  if (res.added) toast(`${res.added} vinyle(s) scanné(s) hors connexion ajouté(s)`);
+}
+addEventListener("online", () => flushScanQueue().catch(() => {}));
+window.__sv.flushScanQueue = flushScanQueue;
+window.__sv.setMinGap = setMinGap;
+
 /* ---------- Démarrage ---------- */
-render();
-store.init().then(render).catch(err => console.warn(err));
+const shareToken = new URLSearchParams(location.search).get("share");
+if (shareToken) {
+  showSharedView(shareToken);
+} else {
+  render();
+  store.init().then(() => {
+    render();
+    flushScanQueue().catch(() => {});
+    autoCheckAlerts(store, res => { if (res.deals) toast(`${res.deals} disque(s) de ta wishlist sous ton prix`); }).catch(() => {});
+  }).catch(err => console.warn(err));
+}
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }

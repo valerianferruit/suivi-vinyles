@@ -3,10 +3,19 @@ import { genreFromTags } from "./lookup.js";
 
 const API = "https://api.discogs.com";
 
-async function dg(path, token) {
+// Discogs autorise 60 requêtes par minute : on espace les appels.
+let minGap = 1000, nextAt = 0;
+export function setMinGap(ms) { minGap = ms; }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function dg(path, token, attempt = 0) {
+  const wait = Math.max(0, nextAt - Date.now());
+  nextAt = Date.now() + wait + minGap;
+  if (wait) await sleep(wait);
   const sep = path.includes("?") ? "&" : "?";
   const res = await fetch(`${API}${path}${token ? `${sep}token=${encodeURIComponent(token)}` : ""}`);
   if (res.status === 401) throw new Error("Jeton Discogs invalide");
+  if (res.status === 429 && attempt < 2) { await sleep(minGap ? 15000 : 10); return dg(path, token, attempt + 1); }
   if (res.status === 429) throw new Error("Trop de requêtes Discogs, réessaie dans une minute");
   if (!res.ok) throw new Error(`Discogs ${res.status}`);
   return res.json();
@@ -71,7 +80,7 @@ export async function searchByText(artist, title, token) {
 
 // Note de rareté de 1 à 5 à partir de l'offre et de la demande Discogs.
 export function rarityScore({ have, want, numForSale, limited }) {
-  if (have == null) return limited ? 3 : null;
+  if (have == null) return null; // pas de données Discogs : pas de note devinée
   let s = 1;
   if (have < 2000) s++;
   if (have < 500) s++;
@@ -82,7 +91,13 @@ export function rarityScore({ have, want, numForSale, limited }) {
 }
 
 // Détail complet d'un pressage : couleur, édition limitée, prix, rareté.
-export async function releaseDetails(id, token) {
+export const CONDITIONS = [
+  ["M", "Mint (M)"], ["NM", "Near Mint (NM or M-)"], ["VG+", "Very Good Plus (VG+)"], ["VG", "Very Good (VG)"],
+  ["G+", "Good Plus (G+)"], ["G", "Good (G)"], ["F", "Fair (F)"], ["P", "Poor (P)"],
+];
+export const CONDITION_LABELS = { M: "Neuf (M)", NM: "Quasi neuf (NM)", "VG+": "Très bon (VG+)", VG: "Bon (VG)", "G+": "Correct (G+)", G: "Usé (G)", F: "Abîmé (F)", P: "Très abîmé (P)" };
+
+export async function releaseDetails(id, token, condition = "VG+") {
   const r = await dg(`/releases/${id}?curr_abbr=EUR`, token);
   const vinylFormats = (r.formats || []).filter(f => /vinyl/i.test(f.name)) || [];
   const formats = vinylFormats.length ? vinylFormats : (r.formats || []);
@@ -99,8 +114,9 @@ export async function releaseDetails(id, token) {
   let suggested = null;
   try {
     const ps = await dg(`/marketplace/price_suggestions/${id}`, token);
-    const vgp = ps["Very Good Plus (VG+)"] || ps["Near Mint (NM or M-)"];
-    if (vgp?.value) suggested = { value: Math.round(vgp.value * 100) / 100, currency: vgp.currency };
+    const label = (CONDITIONS.find(c => c[0] === condition) || CONDITIONS[2])[1];
+    const vgp = ps[label] || ps["Very Good Plus (VG+)"];
+    if (vgp?.value) suggested = { value: Math.round(vgp.value * 100) / 100, currency: vgp.currency, label: ps[label] ? condition : "VG+" };
   } catch { /* nécessite un profil vendeur : facultatif */ }
   const have = r.community?.have ?? null;
   const want = r.community?.want ?? null;
@@ -117,12 +133,62 @@ export async function releaseDetails(id, token) {
     limited,
     edition: [...descriptions, ...texts].join(", "),
     price: suggested?.currency === "EUR" ? suggested.value : (price?.currency === "EUR" ? price.value : (suggested?.value ?? price?.value ?? null)),
-    priceKind: suggested ? "suggéré (VG+)" : price ? "le moins cher en vente" : "",
+    priceKind: suggested ? `suggéré (${suggested.label})` : price ? "le moins cher en vente" : "",
+    lowest: price?.value ?? null,
+    lowestCurrency: price?.currency ?? null,
     numForSale: r.num_for_sale ?? null,
     have, want,
     rarity: rarityScore({ have, want, numForSale: r.num_for_sale, limited }),
     coverLarge: img?.uri || "",
     barcode: (r.identifiers || []).find(i => i.type === "Barcode")?.value?.replace(/\D/g, "") || "",
     url: r.uri || `https://www.discogs.com/release/${r.id}`,
+  };
+}
+
+// Infos de base d'un disque Discogs (collection ou wantlist), sans appel supplémentaire.
+export function fromBasicInfo(b, extra = {}) {
+  const formats = b.formats || [];
+  const vinyl = formats.filter(f => /vinyl/i.test(f.name));
+  const fs = vinyl.length ? vinyl : formats;
+  const texts = fs.map(f => f.text).filter(Boolean);
+  const descriptions = fs.flatMap(f => f.descriptions || []);
+  const colorText = texts.find(t => COLOR_WORDS.test(t)) || "";
+  return {
+    discogsId: b.id,
+    artist: (b.artists || []).map(a => a.name.replace(/\s*\(\d+\)$/, "") + (a.join ? ` ${a.join} ` : "")).join("").replace(/\s+/g, " ").trim(),
+    title: b.title,
+    year: b.year ? String(b.year) : "",
+    label: b.labels?.[0]?.name?.replace(/\s*\(\d+\)$/, "") || "",
+    genre: genreOf(b.genres, b.styles),
+    color: colorText ? translateColor(colorText) : "Noir",
+    limited: descriptions.some(d => /limited|numbered/i.test(d)),
+    edition: [...descriptions, ...texts].join(", "),
+    cover: b.cover_image && !/spacer\.gif/.test(b.cover_image) ? b.cover_image : (b.thumb || ""),
+    discogsUrl: `https://www.discogs.com/release/${b.id}`,
+    ...extra,
+  };
+}
+
+async function allPages(path, token, key, onProgress) {
+  const out = [];
+  for (let page = 1; page <= 50; page++) {
+    const d = await dg(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, token);
+    out.push(...(d[key] || []));
+    onProgress?.(out.length, d.pagination?.items ?? out.length);
+    if (!d.pagination || page >= d.pagination.pages) break;
+  }
+  return out;
+}
+
+// Importe la collection (dossier « All ») et la wantlist du compte lié au jeton.
+export async function fetchDiscogsAccount(token, onProgress) {
+  const me = await dg("/oauth/identity", token);
+  const u = encodeURIComponent(me.username);
+  const col = await allPages(`/users/${u}/collection/folders/0/releases`, token, "releases", (n, t) => onProgress?.(`Collection : ${n}/${t}`));
+  const wants = await allPages(`/users/${u}/wants`, token, "wants", (n, t) => onProgress?.(`Wantlist : ${n}/${t}`));
+  return {
+    username: me.username,
+    collection: col.map(r => fromBasicInfo(r.basic_information, { list: "collection", boughtAt: (r.date_added || "").slice(0, 10) })),
+    wishlist: wants.map(r => fromBasicInfo(r.basic_information, { list: "wishlist" })),
   };
 }

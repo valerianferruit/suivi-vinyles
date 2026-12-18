@@ -44,10 +44,10 @@ export class Store {
     this.sb.auth.onAuthStateChange(async (_e, session) => {
       const was = this.user?.id;
       this.user = session?.user ?? null;
-      if (this.user && this.user.id !== was) await this.pull(true);
+      if (this.user && this.user.id !== was) { await this.pull(true); this.migrateCovers().catch(() => {}); }
       this.emit();
     });
-    if (this.user) await this.pull(true);
+    if (this.user) { await this.pull(true); this.migrateCovers().catch(() => {}); }
   }
 
   async signIn(email) {
@@ -132,6 +132,53 @@ export class Store {
     this.persist();
     if (this.sb && this.user && fresh.length) await this.sb.from("vinyls").upsert(fresh.map(r => ({ id: r.id, data: r })));
     return fresh.length;
+  }
+
+  /* ---------- Photos perso (Supabase Storage, bucket « covers ») ---------- */
+  // Envoie une image (data URL) en ligne et renvoie son adresse ; sans connexion, garde la data URL.
+  async uploadCover(dataUrl) {
+    if (!this.sb || !this.user || !String(dataUrl).startsWith("data:")) return dataUrl;
+    try {
+      const blob = await (await fetch(dataUrl)).blob();
+      const path = `${this.user.id}/${uid()}.jpg`;
+      const { error } = await this.sb.storage.from("covers").upload(path, blob, { contentType: "image/jpeg", upsert: false });
+      if (error) throw error;
+      return this.sb.storage.from("covers").getPublicUrl(path).data.publicUrl;
+    } catch (e) {
+      console.warn("Envoi de la photo impossible, gardée dans la fiche", e);
+      return dataUrl;
+    }
+  }
+
+  // Déplace en ligne les photos encore stockées dans les fiches (après connexion).
+  async migrateCovers() {
+    if (!this.sb || !this.user) return 0;
+    let n = 0;
+    for (const r of this.records.filter(r => String(r.cover || "").startsWith("data:"))) {
+      const url = await this.uploadCover(r.cover);
+      if (url !== r.cover) { await this.update(r.id, { cover: url }); n++; }
+    }
+    return n;
+  }
+
+  /* ---------- Partage de la wishlist ---------- */
+  async getShareToken(create = false) {
+    if (!this.sb || !this.user) return null;
+    const { data } = await this.sb.from("shares").select("token").maybeSingle();
+    if (data?.token || !create) return data?.token || null;
+    const ins = await this.sb.from("shares").insert({}).select("token").single();
+    if (ins.error) throw ins.error;
+    return ins.data.token;
+  }
+  async revokeShare() {
+    if (!this.sb || !this.user) return;
+    await this.sb.from("shares").delete().eq("user_id", this.user.id);
+  }
+  async fetchShared(token) {
+    if (!this.sb) throw new Error("Synchro non configurée");
+    const { data, error } = await this.sb.rpc("shared_wishlist", { share_token: token });
+    if (error) throw error;
+    return (data || []).map(x => x.shared_wishlist ?? x);
   }
 
   getSetting(k) { return this.settings[k]; }

@@ -16,9 +16,14 @@
 <body>
 <header class="top">
   <h1>Vinyles</h1>
+  <div class="top-actions">
+  <button id="btn-stats" class="icon-btn" aria-label="Statistiques" title="Statistiques">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M4 20V10h3v10H4Zm6.5 0V4h3v16h-3ZM17 20v-7h3v7h-3Z"/></svg>
+  </button>
   <button id="btn-settings" class="icon-btn" aria-label="Réglages" title="Réglages">
     <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm7.4-2.5a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.7 1.7 1l.4 2.5h4l.4-2.5c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6Z"/></svg>
   </button>
+  </div>
 </header>
 
 <nav class="tabs" role="tablist">
@@ -49,6 +54,7 @@
 </div>
 
 <main>
+  <div id="alerts" class="alerts" hidden></div>
   <div id="artist-header" class="artist-header" hidden></div>
   <div id="grid" class="grid"></div>
   <div id="empty" class="empty" hidden></div>
@@ -110,9 +116,20 @@
       <label class="field"><span>Code-barres</span><input id="f-barcode" name="barcode" inputmode="numeric" autocomplete="off"></label>
     </div>
     <div class="row">
+      <label class="field"><span>Prix Discogs (€)</span><input id="f-price" name="price" inputmode="decimal" autocomplete="off"></label>
       <label class="field"><span>Rareté (1 à 5)</span><input id="f-rarity" name="rarity" type="number" min="1" max="5" step="1"></label>
-      <label class="field"><span>Prix moyen (€)</span><input id="f-price" name="price" inputmode="decimal" autocomplete="off"></label>
     </div>
+    <div class="row">
+      <label class="field"><span>État du disque</span><select id="f-media" name="media"></select></label>
+      <label class="field"><span>État de la pochette</span><select id="f-sleeve" name="sleeve"></select></label>
+    </div>
+    <div class="row only-collection">
+      <label class="field"><span>Prix payé (€)</span><input id="f-paid" name="paid" inputmode="decimal" autocomplete="off"></label>
+      <label class="field"><span>Date d'achat</span><input id="f-boughtAt" name="boughtAt" type="date"></label>
+    </div>
+    <label class="field only-collection"><span>Magasin</span><input id="f-shop" name="shop" autocomplete="off" list="shop-list"></label>
+    <datalist id="shop-list"></datalist>
+    <label class="field only-wishlist"><span>M'alerter sous ce prix (€)</span><input id="f-maxPrice" name="maxPrice" inputmode="decimal" autocomplete="off" placeholder="ex. 25"></label>
     <label class="field"><span>Notes</span><textarea id="f-notes" name="notes" rows="2"></textarea></label>
     <div class="sheet-actions">
       <button type="button" class="btn ghost" data-close>Annuler</button>
@@ -134,6 +151,22 @@
     <button class="btn ghost" type="submit">Chercher</button>
   </form>
   <div id="scan-results"></div>
+  <div id="scan-queue"></div>
+</dialog>
+
+<!-- Stats -->
+<dialog id="dlg-stats" class="sheet">
+  <div class="inner">
+    <div class="sheet-head">
+      <h2>Ta collection en chiffres</h2>
+      <button type="button" class="icon-btn" data-close aria-label="Fermer">✕</button>
+    </div>
+    <div id="stats-body"></div>
+    <div class="sheet-actions">
+      <button type="button" id="btn-refresh-prices" class="btn ghost">Actualiser les prix Discogs</button>
+    </div>
+    <p id="refresh-status" class="muted"></p>
+  </div>
 </dialog>
 
 <!-- Réglages -->
@@ -152,20 +185,30 @@
       <h3>Discogs</h3>
       <p class="muted">Ton jeton personnel sert à récupérer couleurs, éditions et prix. Il reste sur cet appareil (et dans ta base si la synchro est active).</p>
       <label class="field"><span>Jeton Discogs</span><input id="f-discogs" type="password" autocomplete="off"></label>
+      <button type="button" id="btn-discogs-import" class="btn ghost wide">Importer ma collection et ma wantlist Discogs</button>
+      <p id="import-status" class="muted"></p>
     </section>
     <section>
-      <h3>Données</h3>
+      <h3>Partager ma wishlist</h3>
+      <div id="share-box"></div>
+    </section>
+    <details class="advanced">
+      <summary>Avancé</summary>
+      <p class="muted">Sauvegarde manuelle (utile seulement sans synchro).</p>
       <div class="row">
         <button type="button" id="btn-export" class="btn ghost">Exporter (JSON)</button>
         <label class="btn ghost file-btn">Importer<input id="f-import" type="file" accept="application/json" hidden></label>
       </div>
-    </section>
+    </details>
     <p class="muted version">Suivi Vinyles <span id="app-version"></span> · <a href="https://github.com/valerianferruit/suivi-vinyles/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Nouveautés</a></p>
     <div class="sheet-actions">
       <button type="submit" class="btn primary">Enregistrer</button>
     </div>
   </form>
 </dialog>
+
+<!-- Vue partagée (lecture seule) -->
+<div id="shared-view" class="shared-view" hidden></div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

@@ -44,6 +44,9 @@ async function setup(browser, { offline = false } = {}) {
     const u = new URL(r.request().url());
     if (u.searchParams.get("token") !== "test-token") return r.fulfill({ status: 401, body: '{"message":"You must authenticate"}' });
     if (u.pathname === "/database/search") return r.fulfill({ path: path.join(FX, "discogs-search.json") });
+    if (u.pathname === "/oauth/identity") return r.fulfill({ path: path.join(FX, "discogs-identity.json") });
+    if (u.pathname === "/users/testeur/collection/folders/0/releases") return r.fulfill({ path: path.join(FX, "discogs-collection.json") });
+    if (u.pathname === "/users/testeur/wants") return r.fulfill({ path: path.join(FX, "discogs-wants.json") });
     if (u.pathname.startsWith("/releases/")) return r.fulfill({ path: path.join(FX, "discogs-release.json") });
     if (u.pathname.startsWith("/marketplace/stats/")) return r.fulfill({ path: path.join(FX, "discogs-stats.json") });
     return r.fulfill({ status: 404, body: "{}" });
@@ -54,6 +57,7 @@ async function setup(browser, { offline = false } = {}) {
   await page.reload();
   await page.waitForSelector("#grid", { state: "attached" });
   await page.waitForFunction(() => window.__sv);
+  await page.evaluate(() => window.__sv.setMinGap?.(0)); // pas d'attente entre appels Discogs simulés
   return { ctx, page };
 }
 
@@ -142,10 +146,12 @@ async function run(browser, pass) {
     assert((await p.textContent("#count-wishlist")) === "1", "wishlist devrait contenir 1");
     await p.click("#grid .card");
     await p.click('#dlg-detail [data-act="move"]');
+    await p.waitForSelector("#dlg-edit[open]"); // v1.2 : propose de saisir le prix payé
+    await p.click("#dlg-edit [data-close]");
     assert((await p.textContent("#count-wishlist")) === "0", "wishlist devrait être vide");
     assert((await p.textContent("#count-collection")) === "5", "collection devrait contenir 5");
     const r = await p.evaluate(() => window.__sv.store.all().find(x => x.title === "Folklore"));
-    assert(r.list === "collection" && r.acquiredAt && r.limited && r.color === "Beige", "déplacement incorrect");
+    assert(r.list === "collection" && r.acquiredAt && r.limited && r.color === "Beige", "déplacement incorrect : " + JSON.stringify(r));
   });
 
   await T("Recherche type Spotify (insensible aux accents/majuscules)", async p => {
@@ -224,6 +230,7 @@ async function run(browser, pass) {
 
   await T("Export puis import JSON", async p => {
     await p.click("#btn-settings");
+    await p.click(".advanced summary"); // v1.2 : sauvegarde rangée dans « Avancé »
     const [dl] = await Promise.all([p.waitForEvent("download"), p.click("#btn-export")]);
     const file = await dl.path();
     const data = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -231,6 +238,7 @@ async function run(browser, pass) {
     await p.evaluate(() => { localStorage.clear(); });
     await p.reload();
     await p.click("#btn-settings");
+    await p.click(".advanced summary");
     await p.setInputFiles("#f-import", file);
     await p.waitForFunction(() => window.__sv.store.all().length === 4);
     await p.click("#dlg-settings [data-close]");
@@ -396,6 +404,208 @@ async function run(browser, pass) {
   await ctx.close();
 }
 
+
+// Faux client Supabase (connecté) pour tester partage et photos sans compte réel.
+async function fakeSupabase(p) {
+  await p.evaluate(() => {
+    const st = window.__sv.store;
+    const db = { shares: [], uploads: [] };
+    const q = table => {
+      const b = { _t: table, _op: "select", _f: {} };
+      b.select = () => b; b.eq = (k, v) => { b._f[k] = v; return b; };
+      b.insert = row => { b._op = "insert"; b._row = row; return b; };
+      b.delete = () => { b._op = "delete"; return b; };
+      b.upsert = async () => ({ error: null });
+      b.maybeSingle = async () => ({ data: table === "shares" ? (db.shares[0] || null) : null, error: null });
+      b.single = async () => { if (b._op === "insert") { const row = { token: "11111111-2222-4333-8444-555555555555" }; db.shares = [row]; return { data: row, error: null }; } return { data: null }; };
+      b.then = (ok, ko) => { if (b._op === "delete") db.shares = []; return Promise.resolve({ data: [], error: null }).then(ok, ko); };
+      return b;
+    };
+    st.sb = {
+      from: q,
+      storage: { from: () => ({ upload: async (path, blob) => { db.uploads.push({ path, size: blob.size }); return { error: null }; }, getPublicUrl: path => ({ data: { publicUrl: "https://opsntmiflwqkxngbrbbb.supabase.co/storage/v1/object/public/covers/" + path } }) }) },
+      auth: { signOut: async () => {} },
+    };
+    st.user = { id: "user-1", email: "test@example.test" };
+    window.__fakeDb = db;
+  });
+}
+
+async function runV12(browser, pass) {
+  const { ctx, page } = await setup(browser);
+  const T = (n, f) => test(`[${pass}] v1.2 ${n}`, f, page);
+
+  await T("Fiche : prix payé, date, magasin, état ; champs selon la liste", async p => {
+    await p.click("#btn-add");
+    assert(await p.isVisible("#f-paid") && !(await p.isVisible("#f-maxPrice")), "collection : prix payé visible, alerte cachée");
+    await p.check('#form-edit input[value="wishlist"]', { force: true });
+    assert(!(await p.isVisible("#f-paid")) && await p.isVisible("#f-maxPrice"), "wishlist : alerte visible, prix payé caché");
+    await p.check('#form-edit input[value="collection"]', { force: true });
+    await p.fill("#f-artist", "Miles Davis"); await p.fill("#f-title", "Kind of Blue"); await p.fill("#f-year", "1959"); await p.fill("#f-genre", "Jazz");
+    await p.fill("#f-paid", "abc");
+    await p.click("#btn-save");
+    assert((await p.textContent("#toast")).includes("Montant invalide"), "montant invalide accepté");
+    await p.fill("#f-paid", "22,90"); await p.fill("#f-price", "30");
+    await p.fill("#f-boughtAt", "2026-11-28"); await p.fill("#f-shop", "Ground Zero");
+    await p.selectOption("#f-media", "VG+"); await p.selectOption("#f-sleeve", "VG");
+    await p.click("#btn-save");
+    const r = await p.evaluate(() => window.__sv.store.all().find(x => x.title === "Kind of Blue"));
+    assert(r.paid === 22.9 && r.price === 30 && r.boughtAt === "2026-11-28" && r.shop === "Ground Zero" && r.media === "VG+" && r.sleeve === "VG", JSON.stringify(r));
+    assert(r.maxPrice === null, "pas d'alerte en collection");
+    await p.click(`#grid .card[data-id="${r.id}"]`);
+    const t = await p.textContent("#dlg-detail");
+    assert(t.includes("22,90") && t.includes("Ground Zero") && t.includes("VG+ / VG") && t.includes("28/11/2026"), "fiche incomplète");
+    assert(!t.includes("Rareté"), "rareté affichée sans donnée");
+    const links = await p.$$eval("#dlg-detail .listen a", as => as.map(a => a.href));
+    assert(links.length === 3 && links[0].startsWith("https://open.spotify.com/search/Miles%20Davis%20Kind%20of%20Blue"), `liens d'écoute ${links}`);
+    await p.click("#dlg-detail [data-close]");
+  });
+
+  await T("« Je l'ai acheté » : date du jour et saisie du prix payé", async p => {
+    await p.click('.tab[data-list="wishlist"]');
+    await p.click("#btn-add");
+    await p.fill("#f-artist", "Mitski"); await p.fill("#f-title", "Laurel Hell"); await p.fill("#f-maxPrice", "20");
+    await p.click("#btn-save");
+    await p.click("#grid .card");
+    await p.click('#dlg-detail [data-act="move"]');
+    await p.waitForSelector("#dlg-edit[open]");
+    const d = new Date(), today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    assert((await p.inputValue("#f-boughtAt")) === today, "date d'achat non remplie");
+    await p.waitForFunction(() => document.activeElement?.id === "f-paid", null, { timeout: 2000 }).catch(() => { throw new Error("le prix payé n'a pas le focus"); });
+    await p.fill("#f-paid", "27");
+    await p.click("#btn-save");
+    const r = await p.evaluate(() => window.__sv.store.all().find(x => x.title === "Laurel Hell"));
+    assert(r.list === "collection" && r.paid === 27 && r.maxPrice === null, JSON.stringify(r));
+  });
+
+  await T("Stats : valeur, dépensé, plus-value, genres", async p => {
+    await p.click("#btn-stats");
+    assert((await p.textContent("#st-count")) === "2", "nombre de vinyles");
+    assert((await p.textContent("#st-value")).includes("30,00"), `valeur ${await p.textContent("#st-value")}`);
+    assert((await p.textContent("#st-paid")).includes("49,90"), `dépensé ${await p.textContent("#st-paid")}`);
+    assert((await p.textContent("#st-gain")).includes("+7,10"), `plus-value ${await p.textContent("#st-gain")}`);
+    assert((await p.textContent("#stats-body")).includes("Jazz"), "genres absents");
+    await p.click("#dlg-stats [data-close]");
+  });
+
+  await T("Actualiser les prix + alerte de prix sur la wishlist", async p => {
+    await p.evaluate(() => window.__sv.store.setSettings({ discogsToken: "test-token" }));
+    await p.evaluate(async () => {
+      await window.__sv.store.add({ artist: "Miles Davis", title: "Kind Of Blue (bleu)", list: "wishlist", discogsId: 7654321, maxPrice: 25 });
+      await window.__sv.store.add({ artist: "Miles Davis", title: "Kind of Blue", list: "wishlist", maxPrice: 10, rarity: 2, rarityManual: true });
+    });
+    await p.click("#btn-stats");
+    await p.click("#btn-refresh-prices");
+    await p.waitForFunction(() => /prix actualisé/.test(document.getElementById("refresh-status").textContent), null, { timeout: 20000 });
+    const all = await p.evaluate(() => window.__sv.store.all());
+    const blue = all.find(x => x.title === "Kind Of Blue (bleu)");
+    assert(blue.price === 24.5 && blue.deal?.price === 24.5 && blue.rarity === 5, `bleu ${JSON.stringify(blue)}`);
+    const manual = all.find(x => x.list === "wishlist" && x.title === "Kind of Blue");
+    assert(manual.discogsId === 7654321, "vinyle manuel non relié à Discogs");
+    assert(manual.deal === null, "alerte à tort (24,50 > 10)");
+    assert(manual.rarity === 2, "rareté saisie à la main écrasée");
+    const col = all.find(x => x.list === "collection" && x.title === "Kind of Blue");
+    assert(col.price === 24.5 && col.discogsId === 7654321, "collection non actualisée");
+    assert((await p.textContent("#refresh-status")).includes("1 alerte"), await p.textContent("#refresh-status"));
+    await p.click("#dlg-stats [data-close]");
+    await p.click('.tab[data-list="wishlist"]');
+    assert(await p.isVisible("#alerts"), "bandeau d'alerte absent");
+    assert((await p.textContent("#alerts")).includes("1 disque de ta wishlist est sous ton prix"), await p.textContent("#alerts"));
+    assert((await p.$$("#grid .badge.deal")).length === 1, "badge « Dispo à » absent");
+  });
+
+  await T("Import de la collection et de la wantlist Discogs (doublons ignorés)", async p => {
+    await p.click("#btn-settings");
+    await p.click("#btn-discogs-import");
+    await p.waitForFunction(() => /importé/.test(document.getElementById("import-status").textContent), null, { timeout: 15000 });
+    const msg = await p.textContent("#import-status");
+    assert(msg.includes("3 vinyle(s) importé(s)") && msg.includes("testeur"), msg);
+    const all = await p.evaluate(() => window.__sv.store.all());
+    const mitski = all.find(x => x.title === "Be The Cowboy");
+    assert(mitski.list === "collection" && mitski.color === "Rouge" && mitski.limited && mitski.boughtAt === "2025-01-10" && mitski.genre === "Indie", JSON.stringify(mitski));
+    const suf = all.find(x => x.title === "Carrie & Lowell");
+    assert(suf.list === "wishlist" && suf.color === "Transparent" && suf.genre === "Folk", JSON.stringify(suf));
+    assert(all.filter(x => /kind of blue$/i.test(x.title) && x.list === "collection").length === 1, "doublon importé");
+    await p.click("#dlg-settings [data-close]");
+  });
+
+  await T("Simplifications : sauvegarde rangée dans « Avancé »", async p => {
+    await p.click("#btn-settings");
+    assert(!(await p.isVisible("#btn-export")), "export visible sans ouvrir Avancé");
+    await p.click(".advanced summary");
+    assert(await p.isVisible("#btn-export"), "export introuvable dans Avancé");
+    await p.click("#dlg-settings [data-close]");
+  });
+
+  await T("Photos perso envoyées en ligne quand on est connecté", async p => {
+    await p.evaluate(async () => { await window.__sv.store.add({ artist: "Vieux", title: "Photo locale", list: "collection", cover: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP" }); });
+    await fakeSupabase(p);
+    const n = await p.evaluate(() => window.__sv.store.migrateCovers());
+    assert(n === 1, `migration: ${n}`);
+    await p.click('.tab[data-list="collection"]');
+    await p.click("#btn-add");
+    await p.fill("#f-artist", "Groupe"); await p.fill("#f-title", "Photo en ligne");
+    await p.setInputFiles("#f-cover-file", path.join(FX, "cover.png"));
+    await p.waitForSelector('#cover-results img[alt="Pochette importée"]');
+    await p.click("#btn-save");
+    await p.waitForFunction(() => window.__sv.store.all().some(x => x.title === "Photo en ligne"), null, { timeout: 5000 })
+      .catch(async () => { throw new Error("non enregistré : " + await p.evaluate(() => [document.getElementById("toast").textContent, document.getElementById("dlg-edit").open].join(" | "))); });
+    const r = await p.evaluate(() => window.__sv.store.all().find(x => x.title === "Photo en ligne"));
+    assert(r.cover.startsWith("https://opsntmiflwqkxngbrbbb.supabase.co/storage/v1/object/public/covers/user-1/"), r.cover.slice(0, 80));
+    const up = await p.evaluate(() => window.__fakeDb.uploads);
+    assert(up.length === 2 && up.every(u => u.size > 100 || u.size > 0), JSON.stringify(up));
+  });
+
+  await T("Partage de la wishlist : créer, copier, désactiver", async p => {
+    await p.click("#btn-settings");
+    await p.waitForSelector("#btn-share-create");
+    await p.click("#btn-share-create");
+    await p.waitForSelector("#share-url");
+    const url = await p.inputValue("#share-url");
+    assert(url.endsWith("?share=11111111-2222-4333-8444-555555555555"), url);
+    await p.click("#btn-share-revoke");
+    await p.waitForSelector("#btn-share-create");
+    await p.click("#dlg-settings [data-close]");
+  });
+
+  await T("Scan hors connexion : code gardé puis ajouté au retour du réseau", async p => {
+    await p.evaluate(() => window.__sv.store.remove(window.__sv.store.all().find(x => x.discogsId === 7654321 && x.list === "wishlist").id));
+    await p.evaluate(async () => { const s = window.__sv.store; for (const r of s.all().filter(x => /kind of blue/i.test(x.title))) await s.remove(r.id); });
+    await ctx.setOffline(true);
+    await p.click("#btn-scan");
+    await p.fill("#f-manual-barcode", "888751119215");
+    await p.click("#form-barcode button");
+    await p.waitForFunction(() => /Pas de réseau|Réseau trop faible/.test(document.getElementById("scan-status").textContent));
+    assert((await p.textContent("#scan-queue")).includes("888751119215"), "code absent de la file");
+    await p.click("#dlg-scan [data-close]");
+    await ctx.setOffline(false);
+    await p.evaluate(() => window.__sv.flushScanQueue());
+    await p.waitForFunction(() => window.__sv.store.all().some(r => r.discogsId === 7654321 && r.list === "wishlist"), null, { timeout: 15000 });
+    const r = await p.evaluate(() => window.__sv.store.all().find(r => r.discogsId === 7654321 && r.list === "wishlist"));
+    assert(r.color === "Bleu translucide" && r.barcode, JSON.stringify(r));
+    assert(await p.evaluate(() => (JSON.parse(localStorage.getItem("sv.scanQueue.v1")) || []).length === 0), "file non vidée");
+  });
+  await ctx.close();
+
+  // Vue partagée (lecture seule) via le vrai client Supabase, réponses simulées
+  const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const p2 = await ctx2.newPage();
+  const cover = fs.readFileSync(path.join(FX, "cover.png"));
+  await p2.route("https://coverartarchive.org/**", r => r.fulfill({ body: cover, contentType: "image/png" }));
+  await p2.route("https://opsntmiflwqkxngbrbbb.supabase.co/rest/v1/rpc/shared_wishlist", r => {
+    const body = JSON.parse(r.request().postData() || "{}");
+    if (body.share_token !== "11111111-2222-4333-8444-555555555555") return r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    return r.fulfill({ contentType: "application/json", body: JSON.stringify([{ id: "a", artist: "Sufjan Stevens", title: "Carrie & Lowell", year: "2015", color: "Transparent", cover: "https://coverartarchive.org/x" }]) });
+  });
+  await test(`[${pass}] v1.2 Lien partagé : wishlist en lecture seule`, async p => {
+    await p.goto(BASE + "?share=11111111-2222-4333-8444-555555555555");
+    await p.waitForSelector(".shared-view .card");
+    assert((await p.textContent(".shared-view")).includes("Carrie & Lowell"), "disque absent");
+    assert(!(await p.isVisible("#btn-add")) && !(await p.isVisible("#btn-scan")) && !(await p.isVisible(".tabs")), "boutons de modification visibles");
+  }, p2);
+  await ctx2.close();
+}
+
 (async () => {
   const server = serve();
   const y4m = path.join(FX, "barcode.y4m");
@@ -404,7 +614,7 @@ async function run(browser, pass) {
     executablePath: process.env.CHROME || "/usr/bin/google-chrome",
     args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-video-capture=${y4m}`],
   });
-  for (let i = 1; i <= PASSES; i++) await run(browser, i);
+  for (let i = 1; i <= PASSES; i++) { await run(browser, i); await runV12(browser, i); }
   await browser.close(); server.close();
   const ko = results.filter(r => !r.ok);
   console.log(`\n${results.length - ko.length}/${results.length} tests réussis sur ${PASSES} passe(s).`);
