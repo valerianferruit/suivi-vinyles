@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Suivi Vinyles</title>
+<meta name="description" content="Ta collection de vinyles et ta wishlist, synchronisées entre téléphone et ordinateur.">
+<meta name="theme-color" content="#111111">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <h1>Vinyles</h1>
+  <button id="btn-settings" class="icon-btn" aria-label="Réglages" title="Réglages">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm7.4-2.5a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.7 1.7 1l.4 2.5h4l.4-2.5c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6Z"/></svg>
+  </button>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" data-list="collection" class="tab active">Collection <span id="count-collection" class="count">0</span></button>
+  <button role="tab" data-list="wishlist" class="tab">Wishlist <span id="count-wishlist" class="count">0</span></button>
+</nav>
+
+<div class="tools">
+  <label class="search">
+    <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3Zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z"/></svg>
+    <input id="q" type="search" placeholder="Artiste, album…" autocomplete="off">
+  </label>
+  <div id="genres" class="chips" aria-label="Filtrer par genre"></div>
+</div>
+
+<main>
+  <div id="artist-header" class="artist-header" hidden></div>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty" hidden></div>
+</main>
+
+<div class="fab-row">
+  <button id="btn-scan" class="fab secondary" aria-label="Scanner un code-barres">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M3 5h2v14H3V5Zm3 0h1v14H6V5Zm2 0h2v14H8V5Zm3 0h1v14h-1V5Zm2 0h3v14h-3V5Zm4 0h1v14h-1V5Zm2 0h2v14h-2V5Z"/></svg>
+    <span>Scanner</span>
+  </button>
+  <button id="btn-add" class="fab" aria-label="Ajouter un vinyle">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5Z"/></svg>
+    <span>Ajouter</span>
+  </button>
+</div>
+
+<!-- Fiche détail -->
+<dialog id="dlg-detail" class="sheet"></dialog>
+
+<!-- Ajout / modification -->
+<dialog id="dlg-edit" class="sheet">
+  <form id="form-edit" method="dialog">
+    <div class="sheet-head">
+      <h2 id="edit-title">Ajouter un vinyle</h2>
+      <button type="button" class="icon-btn" data-close aria-label="Fermer">✕</button>
+    </div>
+    <div class="seg" role="radiogroup" aria-label="Liste">
+      <label><input type="radio" name="list" value="collection" checked><span>Collection</span></label>
+      <label><input type="radio" name="list" value="wishlist"><span>Wishlist</span></label>
+    </div>
+    <label class="field"><span>Artiste</span><input id="f-artist" name="artist" required autocomplete="off"></label>
+    <label class="field"><span>Album</span><input id="f-title" name="title" required autocomplete="off"></label>
+    <button type="button" id="btn-find-cover" class="btn ghost wide">Chercher la pochette</button>
+    <div id="cover-results" class="covers" hidden></div>
+    <div class="row">
+      <label class="field"><span>Année</span><input id="f-year" name="year" inputmode="numeric" maxlength="4" pattern="\d{4}"></label>
+      <label class="field"><span>Genre</span><input id="f-genre" name="genre" list="genre-list" autocomplete="off"></label>
+    </div>
+    <datalist id="genre-list"></datalist>
+    <div class="row">
+      <label class="field"><span>Couleur du vinyle</span><input id="f-color" name="color" placeholder="Noir" autocomplete="off"></label>
+      <label class="field check"><input id="f-limited" name="limited" type="checkbox"><span>Édition limitée</span></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>Label</span><input id="f-label" name="label" autocomplete="off"></label>
+      <label class="field"><span>Code-barres</span><input id="f-barcode" name="barcode" inputmode="numeric" autocomplete="off"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>Rareté (1 à 5)</span><input id="f-rarity" name="rarity" type="number" min="1" max="5" step="1"></label>
+      <label class="field"><span>Prix moyen (€)</span><input id="f-price" name="price" inputmode="decimal" autocomplete="off"></label>
+    </div>
+    <label class="field"><span>Notes</span><textarea id="f-notes" name="notes" rows="2"></textarea></label>
+    <div class="sheet-actions">
+      <button type="button" class="btn ghost" data-close>Annuler</button>
+      <button type="submit" class="btn primary" id="btn-save">Ajouter</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Scan -->
+<dialog id="dlg-scan" class="sheet">
+  <div class="sheet-head">
+    <h2>Scanner un code-barres</h2>
+    <button type="button" class="icon-btn" data-close aria-label="Fermer">✕</button>
+  </div>
+  <div id="scan-view" class="scan-view"></div>
+  <p id="scan-status" class="muted">Vise le code-barres au dos de la pochette.</p>
+  <form id="form-barcode" class="row">
+    <label class="field"><span>Ou tape le code</span><input id="f-manual-barcode" inputmode="numeric" autocomplete="off"></label>
+    <button class="btn ghost" type="submit">Chercher</button>
+  </form>
+  <div id="scan-results"></div>
+</dialog>
+
+<!-- Réglages -->
+<dialog id="dlg-settings" class="sheet">
+  <form id="form-settings" method="dialog">
+    <div class="sheet-head">
+      <h2>Réglages</h2>
+      <button type="button" class="icon-btn" data-close aria-label="Fermer">✕</button>
+    </div>
+    <section>
+      <h3>Synchronisation</h3>
+      <p id="sync-status" class="muted"></p>
+      <div id="auth-box"></div>
+    </section>
+    <section>
+      <h3>Discogs</h3>
+      <p class="muted">Ton jeton personnel sert à récupérer couleurs, éditions et prix. Il reste sur cet appareil (et dans ta base si la synchro est active).</p>
+      <label class="field"><span>Jeton Discogs</span><input id="f-discogs" type="password" autocomplete="off"></label>
+    </section>
+    <section>
+      <h3>Données</h3>
+      <div class="row">
+        <button type="button" id="btn-export" class="btn ghost">Exporter (JSON)</button>
+        <label class="btn ghost file-btn">Importer<input id="f-import" type="file" accept="application/json" hidden></label>
+      </div>
+    </section>
+    <div class="sheet-actions">
+      <button type="submit" class="btn primary">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

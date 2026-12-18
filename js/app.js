@@ -1,0 +1,389 @@
+import { Store } from "./store.js";
+import { searchAlbums, GENRES } from "./lookup.js";
+
+const store = new Store(window.SV_CONFIG || {});
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const norm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+const state = {
+  list: "collection",
+  query: "",
+  genre: "",
+  artist: "",      // filtre "page artiste"
+  editingId: null,
+  chosenCover: null,
+};
+window.__sv = { store, state }; // utile pour les tests
+
+/* ---------- Utilitaires UI ---------- */
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function openSheet(dlg) { if (!dlg.open) dlg.showModal(); }
+function closeSheet(dlg) { if (dlg.open) dlg.close(); }
+document.addEventListener("click", e => {
+  const c = e.target.closest("[data-close]");
+  if (c) closeSheet(c.closest("dialog"));
+});
+// Fermer en touchant le fond
+document.querySelectorAll("dialog.sheet").forEach(d => d.addEventListener("click", e => { if (e.target === d) closeSheet(d); }));
+
+function initials(s) { return esc((s || "?").trim().charAt(0).toUpperCase()); }
+function coverImg(rec, cls = "cover") {
+  if (rec.cover) return `<img class="${cls}" src="${esc(rec.cover)}" alt="" loading="lazy" data-ph="${initials(rec.title)}">`;
+  return `<div class="${cls} ph">${initials(rec.title)}</div>`;
+}
+// Pochette introuvable : on affiche l'initiale à la place.
+document.addEventListener("error", e => {
+  const img = e.target;
+  if (img.tagName !== "IMG") return;
+  if (img.dataset.ph !== undefined) {
+    const d = document.createElement("div");
+    d.className = img.className + " ph";
+    d.textContent = img.dataset.ph;
+    img.replaceWith(d);
+  } else if (img.closest(".cover-opt[data-i]")) {
+    img.closest(".cover-opt").remove();
+  }
+}, true);
+const stars = n => n ? "★".repeat(n) + "☆".repeat(5 - n) : "—";
+const euro = n => (n || n === 0) && n !== "" ? Number(n).toLocaleString("fr-FR", { style: "currency", currency: "EUR" }) : "—";
+
+/* ---------- Liste ---------- */
+function filtered() {
+  const q = norm(state.query);
+  return store.all()
+    .filter(r => r.list === state.list)
+    .filter(r => !state.genre || r.genre === state.genre)
+    .filter(r => !state.artist || norm(r.artist) === norm(state.artist))
+    .filter(r => !q || norm(`${r.artist} ${r.title} ${r.label || ""} ${r.year || ""}`).includes(q))
+    .sort((a, b) => norm(a.artist).localeCompare(norm(b.artist)) || String(a.year || "").localeCompare(String(b.year || "")));
+}
+
+function renderCounts() {
+  const all = store.all();
+  $("count-collection").textContent = all.filter(r => r.list === "collection").length;
+  $("count-wishlist").textContent = all.filter(r => r.list === "wishlist").length;
+}
+
+function renderGenres() {
+  const used = [...new Set(store.all().filter(r => r.list === state.list).map(r => r.genre).filter(Boolean))].sort((a, b) => a.localeCompare(b, "fr"));
+  if (state.genre && !used.includes(state.genre)) state.genre = "";
+  $("genres").innerHTML = used.length
+    ? [`<button class="chip ${state.genre ? "" : "active"}" data-genre="">Tous</button>`,
+       ...used.map(g => `<button class="chip ${state.genre === g ? "active" : ""}" data-genre="${esc(g)}">${esc(g)}</button>`)].join("")
+    : "";
+  $("genre-list").innerHTML = [...new Set([...GENRES, ...used])].map(g => `<option value="${esc(g)}">`).join("");
+}
+
+function renderArtistHeader(items) {
+  const h = $("artist-header");
+  if (!state.artist) { h.hidden = true; return; }
+  const all = store.all().filter(r => norm(r.artist) === norm(state.artist));
+  const withCover = all.find(r => r.cover);
+  const col = all.filter(r => r.list === "collection").length;
+  const wish = all.filter(r => r.list === "wishlist").length;
+  h.innerHTML = `
+    <div class="av">${withCover ? `<img src="${esc(withCover.cover)}" alt="">` : initials(state.artist)}</div>
+    <div style="flex:1">
+      <h2>${esc(all[0]?.artist || state.artist)}</h2>
+      <p>${col} dans la collection · ${wish} en wishlist</p>
+    </div>
+    <button class="btn ghost" id="btn-clear-artist">Tout voir</button>`;
+  h.hidden = false;
+}
+
+function render() {
+  renderCounts();
+  renderGenres();
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.list === state.list));
+  const items = filtered();
+  renderArtistHeader(items);
+  $("grid").innerHTML = items.map(r => `
+    <button class="card" data-id="${esc(r.id)}">
+      ${coverImg(r)}
+      <div class="t">${esc(r.title)}</div>
+      <div class="a">${esc(r.artist)}${r.year ? " · " + esc(r.year) : ""}</div>
+      ${r.limited ? `<span class="badge">${esc(r.color || "Édition limitée")}</span>` : ""}
+    </button>`).join("");
+  const empty = $("empty");
+  if (items.length) { empty.hidden = true; return; }
+  empty.hidden = false;
+  const hasAny = store.all().some(r => r.list === state.list);
+  empty.innerHTML = hasAny
+    ? `<strong>Aucun résultat</strong>Essaie un autre mot ou un autre genre.`
+    : state.list === "collection"
+      ? `<strong>Ta collection est vide</strong>Ajoute ton premier vinyle avec le bouton « Ajouter ».`
+      : `<strong>Ta wishlist est vide</strong>Scanne un vinyle en boutique ou ajoute-le à la main.`;
+}
+
+store.onChange(render);
+
+document.querySelector(".tabs").addEventListener("click", e => {
+  const t = e.target.closest(".tab");
+  if (!t) return;
+  state.list = t.dataset.list;
+  state.genre = "";
+  render();
+});
+$("genres").addEventListener("click", e => {
+  const c = e.target.closest(".chip");
+  if (!c) return;
+  state.genre = c.dataset.genre;
+  render();
+});
+$("q").addEventListener("input", e => { state.query = e.target.value; render(); });
+$("artist-header").addEventListener("click", e => {
+  if (e.target.id === "btn-clear-artist") { state.artist = ""; render(); }
+});
+$("grid").addEventListener("click", e => {
+  const c = e.target.closest(".card");
+  if (c) showDetail(c.dataset.id);
+});
+
+/* ---------- Fiche détail ---------- */
+function showDetail(id) {
+  const r = store.get(id);
+  if (!r) return;
+  const other = r.list === "collection" ? "wishlist" : "collection";
+  const dlg = $("dlg-detail");
+  dlg.innerHTML = `
+    <div class="inner detail">
+      <div class="sheet-head"><span class="muted">${r.list === "collection" ? "Collection" : "Wishlist"}</span>
+        <button type="button" class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+      ${coverImg(r, "detail-cover")}
+      <h2>${esc(r.title)}</h2>
+      <button class="artist-link" data-artist="${esc(r.artist)}">${esc(r.artist)}</button>
+      <div class="facts">
+        <div class="fact"><span>Année</span><b>${esc(r.year || "—")}</b></div>
+        <div class="fact"><span>Genre</span><b>${esc(r.genre || "—")}</b></div>
+        <div class="fact"><span>Vinyle</span><b>${esc(r.color || "Noir")}${r.limited ? " · limitée" : ""}</b></div>
+        <div class="fact"><span>Label</span><b>${esc(r.label || "—")}</b></div>
+        <div class="fact"><span>Rareté</span><b class="stars" aria-label="${r.rarity || 0} sur 5">${stars(r.rarity)}</b></div>
+        <div class="fact"><span>Prix${r.priceKind ? " " + esc(r.priceKind) : " moyen"}</span><b>${euro(r.price)}</b></div>
+      </div>
+      ${r.have != null ? `<p class="muted">Sur Discogs : ${esc(r.have)} personnes l'ont, ${esc(r.want ?? 0)} le veulent${r.numForSale != null ? `, ${esc(r.numForSale)} en vente` : ""}.</p>` : ""}
+      ${r.edition ? `<p class="muted">Édition : ${esc(r.edition)}</p>` : ""}
+      ${r.discogsUrl && /^https:\/\/www\.discogs\.com\//.test(r.discogsUrl) ? `<p><a href="${esc(r.discogsUrl)}" target="_blank" rel="noopener">Voir sur Discogs</a></p>` : ""}
+      ${r.notes ? `<p class="notes">${esc(r.notes)}</p>` : ""}
+      <div class="detail-actions">
+        ${r.list === "wishlist" ? `<button class="btn primary" data-act="move">Je l'ai acheté</button>` : `<button class="btn ghost" data-act="move">Mettre en wishlist</button>`}
+        <button class="btn ghost" data-act="edit">Modifier</button>
+        <button class="btn danger" data-act="delete">Supprimer</button>
+      </div>
+    </div>`;
+  dlg.onclick = async e => {
+    if (e.target === dlg) return closeSheet(dlg);
+    const a = e.target.closest("[data-act]");
+    const art = e.target.closest("[data-artist]");
+    if (art) { closeSheet(dlg); openArtist(art.dataset.artist); return; }
+    if (!a) return;
+    if (a.dataset.act === "move") {
+      await store.update(r.id, { list: other, ...(other === "collection" ? { acquiredAt: Date.now() } : {}) });
+      closeSheet(dlg);
+      toast(other === "collection" ? "Ajouté à ta collection" : "Déplacé dans la wishlist");
+    } else if (a.dataset.act === "edit") {
+      closeSheet(dlg); openEdit(r.id);
+    } else if (a.dataset.act === "delete") {
+      if (a.dataset.confirm) {
+        await store.remove(r.id); closeSheet(dlg); toast("Vinyle supprimé");
+      } else {
+        a.dataset.confirm = "1"; a.textContent = "Confirmer la suppression";
+      }
+    }
+  };
+  openSheet(dlg);
+}
+
+function openArtist(name) {
+  state.artist = name;
+  state.query = "";
+  $("q").value = "";
+  const all = store.all().filter(r => norm(r.artist) === norm(name));
+  if (!all.some(r => r.list === state.list) && all.length) state.list = all[0].list;
+  render();
+  scrollTo({ top: 0 });
+}
+
+/* ---------- Ajout / modification ---------- */
+const form = $("form-edit");
+const FIELDS = ["artist", "title", "year", "genre", "color", "label", "barcode", "rarity", "price", "notes"];
+
+export function openEdit(id = null, prefill = {}, extra = null) {
+  state.editingId = id;
+  state.prefillExtra = extra;
+  const r = id ? store.get(id) : { list: state.list, ...prefill };
+  form.reset();
+  FIELDS.forEach(f => { $("f-" + f).value = r[f] ?? ""; });
+  $("f-limited").checked = !!r.limited;
+  form.list.value = r.list || state.list;
+  state.chosenCover = r.cover ? { cover: r.cover, mbid: r.mbid || "" } : null;
+  $("edit-title").textContent = id ? "Modifier le vinyle" : "Ajouter un vinyle";
+  $("btn-save").textContent = id ? "Enregistrer" : "Ajouter";
+  const box = $("cover-results");
+  if (state.chosenCover) {
+    box.hidden = false;
+    box.innerHTML = `<p class="cover-note">${id ? "Pochette actuelle" : "Pochette trouvée"}</p>
+      <button type="button" class="cover-opt sel" data-cur><img src="${esc(r.cover)}" alt=""><small>Actuelle</small></button>`;
+  } else { box.hidden = true; box.innerHTML = ""; }
+  openSheet($("dlg-edit"));
+  if (!id && !prefill.artist) setTimeout(() => $("f-artist").focus(), 50);
+}
+window.__sv.openEdit = openEdit;
+
+let lastCandidates = [];
+$("btn-find-cover").addEventListener("click", async () => {
+  const artist = $("f-artist").value.trim();
+  const title = $("f-title").value.trim();
+  if (!artist && !title) { toast("Renseigne l'artiste et l'album"); return; }
+  const box = $("cover-results");
+  const btn = $("btn-find-cover");
+  btn.disabled = true; btn.textContent = "Recherche…";
+  box.hidden = false; box.innerHTML = `<p class="cover-note">Recherche en cours…</p>`;
+  try {
+    lastCandidates = await searchAlbums(artist, title);
+    if (!lastCandidates.length) {
+      box.innerHTML = `<p class="cover-note">Aucun album trouvé. Vérifie l'orthographe, ou ajoute-le sans pochette.</p>`;
+    } else {
+      box.innerHTML = `<p class="cover-note">Touche la bonne pochette pour la choisir :</p>` +
+        lastCandidates.map((c, i) => `
+          <button type="button" class="cover-opt" data-i="${i}" title="${esc(c.artist)} · ${esc(c.title)}">
+            <img src="${esc(c.cover)}" alt="${esc(c.title)}" loading="lazy">
+            <small>${esc(c.title)}${c.year ? " · " + esc(c.year) : ""}</small>
+          </button>`).join("") +
+        `<button type="button" class="cover-opt" data-none><div class="ph">Sans pochette</div><small>Aucune</small></button>`;
+    }
+  } catch (err) {
+    console.error(err);
+    box.innerHTML = `<p class="cover-note">Recherche impossible pour le moment (connexion ?). Tu peux ajouter le vinyle sans pochette.</p>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Chercher la pochette";
+  }
+});
+
+$("cover-results").addEventListener("click", e => {
+  const o = e.target.closest(".cover-opt");
+  if (!o) return;
+  document.querySelectorAll("#cover-results .cover-opt").forEach(x => x.classList.toggle("sel", x === o));
+  if (o.dataset.none !== undefined) { state.chosenCover = null; return; }
+  if (o.dataset.cur !== undefined) return;
+  const c = lastCandidates[+o.dataset.i];
+  state.chosenCover = { cover: c.coverLarge, mbid: c.mbid };
+  // Complète les champs vides avec les infos trouvées
+  if (!$("f-year").value && c.year) $("f-year").value = c.year;
+  if (!$("f-genre").value && c.genre) $("f-genre").value = c.genre;
+  if (c.artist && !$("f-artist").value) $("f-artist").value = c.artist;
+});
+
+form.addEventListener("submit", async e => {
+  e.preventDefault();
+  const data = {};
+  FIELDS.forEach(f => { data[f] = $("f-" + f).value.trim(); });
+  if (!data.artist || !data.title) { toast("L'artiste et l'album sont obligatoires"); return; }
+  if (data.year && !/^\d{4}$/.test(data.year)) { toast("L'année doit avoir 4 chiffres"); return; }
+  data.rarity = data.rarity ? Math.min(5, Math.max(1, parseInt(data.rarity, 10))) : null;
+  data.price = data.price ? Math.round(parseFloat(data.price.replace(",", ".")) * 100) / 100 : null;
+  data.limited = $("f-limited").checked;
+  data.list = form.list.value;
+  data.cover = state.chosenCover?.cover || "";
+  data.mbid = state.chosenCover?.mbid || "";
+  const dup = store.findDuplicate(data, state.editingId);
+  if (dup && !form.dataset.dupOk) {
+    form.dataset.dupOk = "1";
+    toast(`Déjà dans ta ${dup.list === "collection" ? "collection" : "wishlist"}. Appuie encore pour ajouter quand même.`);
+    return;
+  }
+  delete form.dataset.dupOk;
+  if (state.editingId) {
+    await store.update(state.editingId, data);
+    toast("Modifications enregistrées");
+  } else {
+    await store.add({ ...(state.prefillExtra || {}), ...data });
+    toast(data.list === "collection" ? "Ajouté à ta collection" : "Ajouté à ta wishlist");
+  }
+  state.prefillExtra = null;
+  state.list = data.list;
+  closeSheet($("dlg-edit"));
+  render();
+});
+$("dlg-edit").addEventListener("close", () => { delete form.dataset.dupOk; });
+
+$("btn-add").addEventListener("click", () => openEdit());
+
+/* ---------- Scan (étape 2) ---------- */
+$("btn-scan").addEventListener("click", async () => {
+  try {
+    const mod = await import("./scan.js");
+    mod.openScan({ store, openEdit, toast, state, render });
+  } catch (err) {
+    console.error(err);
+    toast("Le scan arrive bientôt");
+  }
+});
+
+/* ---------- Réglages ---------- */
+function renderSettings() {
+  const status = $("sync-status");
+  const box = $("auth-box");
+  if (!store.syncEnabled) {
+    status.textContent = "Synchro non configurée : tes vinyles sont enregistrés sur cet appareil uniquement.";
+    box.innerHTML = "";
+  } else if (store.signedIn) {
+    status.textContent = `Connecté : ${store.user.email}. Tes vinyles sont synchronisés.`;
+    box.innerHTML = `<button type="button" class="btn ghost" id="btn-logout">Se déconnecter</button>`;
+  } else {
+    status.textContent = "Connecte-toi avec ton e-mail pour retrouver tes vinyles sur tous tes appareils. Tu recevras un lien de connexion.";
+    box.innerHTML = `<div class="row"><label class="field"><span>E-mail</span><input id="f-email" type="email" autocomplete="email"></label>
+      <button type="button" class="btn primary" id="btn-login">Recevoir le lien</button></div>`;
+  }
+  $("f-discogs").value = store.getSetting("discogsToken") || "";
+}
+$("btn-settings").addEventListener("click", () => { renderSettings(); openSheet($("dlg-settings")); });
+$("auth-box").addEventListener("click", async e => {
+  if (e.target.id === "btn-login") {
+    const email = $("f-email").value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) { toast("E-mail invalide"); return; }
+    try { await store.signIn(email); toast("Lien envoyé, regarde tes e-mails"); }
+    catch (err) { toast("Erreur : " + err.message); }
+  }
+  if (e.target.id === "btn-logout") { await store.signOut(); renderSettings(); }
+});
+$("form-settings").addEventListener("submit", async e => {
+  e.preventDefault();
+  await store.setSettings({ discogsToken: $("f-discogs").value.trim() });
+  closeSheet($("dlg-settings"));
+  toast("Réglages enregistrés");
+});
+$("btn-export").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(store.all(), null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `vinyles-${new Date().toLocaleDateString("fr-CA")}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$("f-import").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const list = JSON.parse(await file.text());
+    if (!Array.isArray(list)) throw new Error("format");
+    const n = await store.importMany(list);
+    toast(`${n} vinyle(s) importé(s)`);
+  } catch { toast("Fichier invalide"); }
+  e.target.value = "";
+});
+
+/* ---------- Démarrage ---------- */
+render();
+store.init().then(render).catch(err => console.warn(err));
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
